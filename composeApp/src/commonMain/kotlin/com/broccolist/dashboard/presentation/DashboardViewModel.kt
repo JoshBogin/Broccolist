@@ -2,46 +2,50 @@ package com.broccolist.dashboard.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.broccolist.checklist.data.SupabaseRepository
+import com.broccolist.checklist.data.ListRepository
 import com.broccolist.checklist.domain.CheckList
-import com.broccolist.core.data.GuestListStore
+import com.broccolist.checklist.domain.GUEST_OWNER_ID
 import com.broccolist.core.data.GuestModeRepository
 import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModel(
-    private val supabaseRepository: SupabaseRepository,
-    private val guestModeRepository: GuestModeRepository,
-    private val guestListStore: GuestListStore,
+    private val listRepository: ListRepository,
+    guestModeRepository: GuestModeRepository,
 ) : ViewModel() {
 
-    /**
-     * Authenticated-user list cache — only `refresh()` mutates it. Guest
-     * users read from [GuestListStore.lists] directly via [combine] below.
-     */
-    private val _authenticatedLists = MutableStateFlow<List<CheckList>>(emptyList())
+    /** The signed-in account, if any; set by [refresh]. */
+    private val userId = MutableStateFlow<String?>(null)
 
     /** Display name extracted from the session's email (or "Guest"). */
     private val _displayName = MutableStateFlow("Guest")
 
+    /** Whose lists to show: the guest's, the account's, or nobody's yet. */
+    private val lists = combine(guestModeRepository.isGuest, userId) { isGuest, userId ->
+        if (isGuest) GUEST_OWNER_ID else userId
+    }.flatMapLatest { ownerId ->
+        if (ownerId == null) flowOf(emptyList()) else listRepository.observeLists(ownerId)
+    }
+
     val state = combine(
         guestModeRepository.isGuest,
-        guestListStore.lists,
-        _authenticatedLists,
+        lists,
         _displayName,
-    ) { isGuest, guestLists, authLists, displayName ->
-        val lists = if (isGuest) guestLists else authLists
+    ) { isGuest, lists, displayName ->
         DashboardState(
             displayName = displayName,
             isGuest = isGuest,
             personalListCount = lists.size,
             // Phase 4 + 5 will fill these in.
             sharedListCount = 0,
-            recipeCount = 0,
             recentLists = lists
                 .sortedByDescending { it.editedAt ?: "" }
                 .take(MAX_RECENT_LISTS),
@@ -53,18 +57,18 @@ class DashboardViewModel(
     )
 
     /**
-     * Pull the latest data for the supplied session (or refresh the
-     * derived state for a guest). Call on screen entry — the dashboard is
-     * a snapshot view; we don't keep a Realtime subscription open here.
+     * Point the dashboard at the supplied session (null for a guest) and, for
+     * a signed-in user, pull the server's latest into the local store. Call
+     * on screen entry. The lists themselves always come from the local store,
+     * so they show straight away and without a connection.
      */
     fun refresh(userSession: UserSession?) {
         _displayName.value = userSession?.user?.email?.substringBefore('@')?.replaceFirstChar { it.uppercase() }
             ?: "Guest"
-        val userId = userSession?.user?.id
-        if (userId.isNullOrBlank()) return
-        viewModelScope.launch {
-            _authenticatedLists.value = supabaseRepository.getListsForUser(userId)
-        }
+        val id = userSession?.user?.id?.takeIf { it.isNotBlank() }
+        userId.value = id
+        if (id == null) return
+        viewModelScope.launch { listRepository.refreshLists(id) }
     }
 
     private companion object {

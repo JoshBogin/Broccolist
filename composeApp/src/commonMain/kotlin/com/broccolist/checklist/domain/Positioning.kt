@@ -36,7 +36,7 @@ object Positioning {
  *
  * Returns the receiver unchanged when the item or target section is unknown.
  */
-fun List<Section>.withItemMoved(itemId: Int, toSectionId: Int, toIndex: Int): List<Section> {
+fun List<Section>.withItemMoved(itemId: String, toSectionId: String, toIndex: Int): List<Section> {
     val item = firstNotNullOfOrNull { section -> section.items?.firstOrNull { it.id == itemId } }
         ?: return this
     if (none { it.id == toSectionId }) return this
@@ -62,7 +62,7 @@ fun List<Section>.withItemMoved(itemId: Int, toSectionId: Int, toIndex: Int): Li
  * Returns the sections with section [sectionId] moved to index [toIndex].
  * [toIndex] counts the list *without* the moved section and is clamped.
  */
-fun List<Section>.withSectionMoved(sectionId: Int, toIndex: Int): List<Section> {
+fun List<Section>.withSectionMoved(sectionId: String, toIndex: Int): List<Section> {
     val section = firstOrNull { it.id == sectionId } ?: return this
     return filter { it.id != sectionId }.inserting(
         index = toIndex,

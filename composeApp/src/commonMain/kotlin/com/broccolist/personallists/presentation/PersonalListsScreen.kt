@@ -60,7 +60,7 @@ fun PersonalListsScreenRoute(
     viewModel: PersonalListsViewModel = koinViewModel(),
     userSession: UserSession?,
     onBack: () -> Unit,
-    onOpenList: (listId: Int) -> Unit,
+    onOpenList: (listId: String) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
 
@@ -82,10 +82,10 @@ fun PersonalListsScreenRoute(
 fun PersonalListsScreen(
     state: PersonalListsState,
     onBack: () -> Unit,
-    onOpenList: (listId: Int) -> Unit,
+    onOpenList: (listId: String) -> Unit,
     onCreateList: (String) -> Unit,
-    onRenameList: (Int, String) -> Unit,
-    onDeleteList: (Int) -> Unit,
+    onRenameList: (String, String) -> Unit,
+    onDeleteList: (String) -> Unit,
 ) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<CheckList?>(null) }
@@ -119,10 +119,10 @@ fun PersonalListsScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(state.lists, key = { it.id ?: it.name.hashCode() }) { list ->
+                items(state.lists, key = { it.id }) { list ->
                     ListRow(
                         list = list,
-                        onClick = { list.id?.let(onOpenList) },
+                        onClick = { onOpenList(list.id) },
                         onRename = { renameTarget = list },
                         onDelete = { deleteTarget = list },
                     )
@@ -151,7 +151,7 @@ fun PersonalListsScreen(
             confirmLabel = "Save",
             onDismiss = { renameTarget = null },
             onConfirm = { newName ->
-                target.id?.let { onRenameList(it, newName) }
+                onRenameList(target.id, newName)
                 renameTarget = null
             },
         )
@@ -164,7 +164,7 @@ fun PersonalListsScreen(
             text = { Text("This list and all its items will be permanently deleted.") },
             confirmButton = {
                 TextButton(onClick = {
-                    target.id?.let(onDeleteList)
+                    onDeleteList(target.id)
                     deleteTarget = null
                 }) {
                     Text("Delete", color = colorScheme.error)

@@ -112,22 +112,21 @@ import org.koin.compose.viewmodel.koinViewModel
 @Composable
 fun CheckListScreenRoute(
     viewModel: CheckListViewModel = koinViewModel(),
-    listId: Int,
+    listId: String,
     navController: NavController,
     onLogout: () -> Unit,
 ) {
     val list by viewModel.checkLists.collectAsState()
 
     LaunchedEffect(listId) {
-        // Phase 1 makes the screen list-id aware. Guest mode falls back to
-        // the in-memory GuestListStore via the ViewModel; authenticated
-        // users hit Supabase.
+        // The list is read from the local store; signed-in users also get a
+        // background refresh from Supabase.
         viewModel.loadList(listId)
     }
 
     CheckListScreen(
         navController = navController,
-        listId = list?.id ?: 0,
+        listId = listId,
         sections = list?.sections ?: emptyList(),
         addSection = viewModel::addSection,
         removeSection = viewModel::removeSection,
@@ -146,7 +145,7 @@ fun CheckListScreenRoute(
 @Composable
 fun CheckListScreen(
     navController: NavController,
-    listId: Int,
+    listId: String,
     sections: List<Section>,
     addSection: (Section) -> Unit,
     removeSection: (Section) -> Unit,
@@ -154,8 +153,8 @@ fun CheckListScreen(
     addItemToSection: (Section, SectionItem) -> Unit,
     removeItemFromSection: (Section, SectionItem) -> Unit,
     updateItem: (SectionItem) -> Unit,
-    moveItem: (itemId: Int, toSectionId: Int, toIndex: Int) -> Unit,
-    moveSection: (sectionId: Int, toIndex: Int) -> Unit,
+    moveItem: (itemId: String, toSectionId: String, toIndex: Int) -> Unit,
+    moveSection: (sectionId: String, toIndex: Int) -> Unit,
     commitReorder: () -> Unit,
     signOut: () -> Unit,
     onLogout: () -> Unit,
@@ -509,7 +508,6 @@ fun CheckListScreen(
                 items(rows, key = { it.key }, contentType = { it::class }) { row ->
                     when (row) {
                         is ChecklistRow.Header -> ReorderableItem(reorderableState, key = row.key) { isDragging ->
-                            val canDrag = row.section.id != null
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -536,9 +534,7 @@ fun CheckListScreen(
                                     onSwipeStateChange = { currentlySwipedId = it },
                                     dragHandle = {
                                         DragHandle(
-                                            enabled = canDrag,
                                             modifier = Modifier.draggableHandle(
-                                                enabled = canDrag,
                                                 onDragStarted = {
                                                     focusManager.clearFocus()
                                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -557,7 +553,6 @@ fun CheckListScreen(
                         }
 
                         is ChecklistRow.Item -> ReorderableItem(reorderableState, key = row.key) { isDragging ->
-                            val canDrag = row.item.id != null
                             ItemRow(
                                 item = row.item,
                                 color = if (row.indexInSection % 2 == 1) {
@@ -574,9 +569,7 @@ fun CheckListScreen(
                                 modifier = Modifier.shadow(if (isDragging) 8.dp else 0.dp),
                                 dragHandle = {
                                     DragHandle(
-                                        enabled = canDrag,
                                         modifier = Modifier.draggableHandle(
-                                            enabled = canDrag,
                                             onDragStarted = {
                                                 focusManager.clearFocus()
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -745,57 +738,57 @@ fun CheckListScreenPreview() {
     BroccolistTheme {
         CheckListScreen(
             navController = rememberNavController(),
-            listId = 0,
+            listId = "0",
             sections = listOf(
                 Section(
-                    id = 0,
+                    id = "0",
                     section = GrocerySection.Custom("Section 1"),
                     items = listOf(
                         SectionItem(
-                            id = 0,
+                            id = "0",
                             name = "Item 1",
                             isChecked = false,
-                            sectionId = 0,
+                            sectionId = "0",
                         ),
                         SectionItem(
-                            id = 1,
+                            id = "1",
                             name = "Item 2",
                             isChecked = true,
-                            sectionId = 0,
+                            sectionId = "0",
                         ),
                         SectionItem(
-                            id = 2,
+                            id = "2",
                             name = "Item 3",
                             isChecked = false,
-                            sectionId = 0,
+                            sectionId = "0",
                         ),
                     ),
-                    listId = 0,
+                    listId = "0",
                 ),
                 Section(
-                    id = 1,
+                    id = "1",
                     section = GrocerySection.Custom("Section 2"),
                     items = listOf(
                         SectionItem(
-                            id = 0,
+                            id = "0",
                             name = "Item 1",
                             isChecked = false,
-                            sectionId = 1,
+                            sectionId = "1",
                         ),
                         SectionItem(
-                            id = 1,
+                            id = "1",
                             name = "Item 2",
                             isChecked = true,
-                            sectionId = 1,
+                            sectionId = "1",
                         ),
                         SectionItem(
-                            id = 2,
+                            id = "2",
                             name = "Item 3",
                             isChecked = false,
-                            sectionId = 1,
+                            sectionId = "1",
                         ),
                     ),
-                    listId = 0,
+                    listId = "0",
                 ),
             ),
             addSection = { },
@@ -819,57 +812,57 @@ fun CheckListScreenDarkPreview() {
     BroccolistTheme(darkTheme = true) {
         CheckListScreen(
             navController = rememberNavController(),
-            listId = 1,
+            listId = "1",
             sections = listOf(
                 Section(
-                    id = 0,
+                    id = "0",
                     section = GrocerySection.Custom("Section 1"),
                     items = listOf(
                         SectionItem(
-                            id = 0,
+                            id = "0",
                             name = "Item 1",
                             isChecked = false,
-                            sectionId = 0,
+                            sectionId = "0",
                         ),
                         SectionItem(
-                            id = 1,
+                            id = "1",
                             name = "Item 2",
                             isChecked = true,
-                            sectionId = 0,
+                            sectionId = "0",
                         ),
                         SectionItem(
-                            id = 2,
+                            id = "2",
                             name = "Item 3",
                             isChecked = false,
-                            sectionId = 0,
+                            sectionId = "0",
                         ),
                     ),
-                    listId = 1,
+                    listId = "1",
                 ),
                 Section(
-                    id = 1,
+                    id = "1",
                     section = GrocerySection.Custom("Section 2"),
                     items = listOf(
                         SectionItem(
-                            id = 0,
+                            id = "0",
                             name = "Item 1",
                             isChecked = false,
-                            sectionId = 1,
+                            sectionId = "1",
                         ),
                         SectionItem(
-                            id = 1,
+                            id = "1",
                             name = "Item 2",
                             isChecked = true,
-                            sectionId = 1,
+                            sectionId = "1",
                         ),
                         SectionItem(
-                            id = 2,
+                            id = "2",
                             name = "Item 3",
                             isChecked = false,
-                            sectionId = 1,
+                            sectionId = "1",
                         ),
                     ),
-                    listId = 1,
+                    listId = "1",
                 ),
             ),
             addSection = { },

@@ -24,7 +24,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ./gradlew clean
 ```
 
-> Unit tests live in `composeApp/src/commonTest` (pure-Kotlin ordering and row-mapping logic so far) and run with `./gradlew testDebugUnitTest`.
+> Unit tests run with `./gradlew testDebugUnitTest`. Pure-Kotlin logic (ordering, row mapping) is in `composeApp/src/commonTest`; tests that need a real database (`LocalListRepository`, `ListRepository`) are in `composeApp/src/androidUnitTest` and use SQLDelight's in-memory JDBC driver.
 
 ## Architecture
 
@@ -42,8 +42,8 @@ Each feature (`checklist/`, `login/`, `core/`) follows clean architecture:
 
 Koin 4.0 is used throughout. Modules are in `di/`:
 - `SupabaseModule.kt` — single `SupabaseClient` (with platform-specific auth config via `expect/actual`)
-- `DataModule.kt` — repositories
-- `Modules.kt` / `Modules.android.kt` / `Modules.ios.kt` — platform-specific bindings (e.g., OkHttp vs Darwin HTTP engine)
+- `DataModule.kt` — repositories and the SQLDelight database
+- `Modules.kt` / `Modules.android.kt` / `Modules.ios.kt` — platform-specific bindings (OkHttp vs Darwin HTTP engine, Android vs native `SqlDriver`)
 
 Entry point: `initKoin()` called from `BroccolistApplication` (Android) and `MainViewController` (iOS).
 
@@ -56,7 +56,7 @@ Phase 1 routes:
 - `Route.Dashboard` — post-auth start destination; tile grid + Jump Back In.
 - `Route.PersonalLists` — user's personal lists with CRUD.
 - `Route.SharedLists`, `Route.Recipes`, `Route.Profile` — placeholders for Phase 4 / 5 features.
-- `Route.CheckList(listId: Int)` — single list view, parameterized by id.
+- `Route.CheckList(listId: String)` — single list view, parameterized by the list's UUID.
 - `Route.Login` and the four `Route.ResetPassword*` routes — unchanged from Phase 0.
 
 Reset-flow composables (and the Phase-1 inner-graph composables) explicitly set `popEnterTransition = { EnterTransition.None }`. Without that override, nav-compose falls back to the screen's `enterTransition` when popping back to it, producing a visible crisscross as both screens slide in from the right simultaneously.
@@ -67,16 +67,14 @@ ViewModels extend `androidx.lifecycle.ViewModel` and use `MutableStateFlow` + `v
 
 ### Supabase Integration
 
-- **Auth**: Email/password (with verification + reset deep link), Google (native on Android via Credential Manager + `credentials-play-services-auth`; iOS uses Supabase's OAuth web fallback), guest mode (in-memory, gates shared features). Apple is hidden in UI until a developer account is available. Flow type is platform-specific: `FlowType.PKCE` on Android, `FlowType.IMPLICIT` on iOS (supabase-kt 3.0.3 limitation — external Safari can kill the app and lose the PKCE verifier; tokens-in-fragment is robust to that). Deep link scheme: `io.supabase.broccolist://login-callback`.
+- **Auth**: Email/password (with verification + reset deep link), Google (native on Android via Credential Manager + `credentials-play-services-auth`; iOS uses Supabase's OAuth web fallback), guest mode (local-only, persisted on the device, gates shared features). Apple is hidden in UI until a developer account is available. Flow type is platform-specific: `FlowType.PKCE` on Android, `FlowType.IMPLICIT` on iOS (supabase-kt 3.0.3 limitation — external Safari can kill the app and lose the PKCE verifier; tokens-in-fragment is robust to that). Deep link scheme: `io.supabase.broccolist://login-callback`.
 - **Client key**: a **publishable key** (`sb_publishable_...`). RLS is enforced — every table (`lists`, `sections`, `items`) has policies scoped to `auth.uid() = user_id` via the parent traversal. Never embed a `service_role` key.
-- **Database**: Postgrest for CRUD on `lists`, `sections`, and `items` tables. `sections` and `items` are ordered by a fractional `position` column (see Drag-and-drop ordering). Entities are `@Serializable` and decoded automatically.
+- **Database**: Postgrest for CRUD on `lists`, `sections`, and `items` tables. Primary keys are **client-generated UUIDs** (`newId()` in `checklist/domain/Ids.kt`), so a row has its final id before it reaches the server and inserts are idempotent `upsert`s. `sections` and `items` are ordered by a fractional `position` column (see Drag-and-drop ordering). Entities are `@Serializable` and decoded automatically. Screens never call Postgrest directly; see Local-first data flow.
 - **Realtime**: Installed but not yet fully wired up.
-
-`CheckListViewModel` uses **optimistic updates** — local state is updated immediately before the DB call. Items without a DB id are compared via custom `checkEqualityWithNullId()` helpers to prevent duplicates. In guest mode, the same ViewModel short-circuits Supabase calls and assigns negative integer IDs locally.
 
 ### Auth State
 
-`AppViewModel` exposes a combined `AppAuthState` (`Initializing | NotAuthenticated | Authenticated(session) | Guest | RefreshFailure`) that fuses Supabase's `SessionStatus` with `GuestModeRepository.isGuest`. `AuthenticatedContent` consumes this and emits a nullable `UserSession?` to its content lambda — `null` means guest. `AppViewModel.init` also auto-clears guest mode when a real session arrives, so downstream code never sees the "guest + authenticated" combination.
+`AppViewModel` exposes a combined `AppAuthState` (`Initializing | NotAuthenticated | Authenticated(session) | Guest | RefreshFailure`) that fuses Supabase's `SessionStatus` with `GuestModeRepository.isGuest`. `AuthenticatedContent` consumes this and emits a nullable `UserSession?` to its content lambda — `null` means guest. `AppViewModel.init` also auto-clears guest mode when a real session arrives, so downstream code never sees the "guest + authenticated" combination. The same collector removes account data from the device on sign-out (`ListRepository.clearAccountData()`) and another account's leftovers on sign-in.
 
 ### iOS Entry Point
 
@@ -105,16 +103,26 @@ com.broccolist/
 ├── personallists/   # Personal Lists CRUD index screen + ViewModel
 ├── checklist/       # Single list view: sections/items, optimistic edits
 ├── login/           # Auth screens, LoginViewModel, reset-password flow screens
-├── core/            # AuthApi, HttpClientFactory, GuestModeRepository, GuestListStore
+├── core/            # AuthApi, HttpClientFactory, GuestModeRepository
 ├── theme/           # Material3 theme, colors, typography
 └── di/              # Koin modules and platform bindings
 ```
 
-### Multi-list data flow
+### Local-first data flow (Phase 3, slice 1)
 
-`SupabaseRepository` is the single auth-path data source: `getListsForUser(userId)`, `getListById(listId)`, `createList(name, userId)`, `renameList(listId, name)`, `deleteList(listId)`, plus the section/item CRUD that already existed. Authenticated screens refresh on entry (`LaunchedEffect(userId)`); they don't keep a Realtime subscription open yet.
+The UI reads lists from an on-device SQLite database (SQLDelight; schema in `composeApp/src/commonMain/sqldelight/com/broccolist/db/`, generated as `com.broccolist.db.BroccolistDatabase`). Three classes in `checklist/data/`:
 
-Guest mode uses a parallel `GuestListStore` (in-memory, `MutableStateFlow<List<CheckList>>`) registered as a Koin singleton. Both `DashboardViewModel` and `PersonalListsViewModel` `combine(isGuest, GuestListStore.lists, _authenticatedLists)` so the UI reacts to whichever side is the source of truth. `CheckListViewModel` writes through to `GuestListStore` for guest sessions and to `SupabaseRepository` for authenticated sessions. Phase 3 will collapse both paths once SQLDelight is the single source of truth on the client.
+- **`LocalListRepository`** — the SQLDelight store. `observeLists(ownerId)` / `observeList(listId)` re-read a consistent snapshot whenever any of the three tables changes. Children are deleted by explicit queries, not foreign keys. Every section/item change bumps the list's `edited_at` (what "Jump back in" sorts by). New rows get their position from the database (`max + 1`), not from UI state.
+- **`SupabaseRepository`** — remote only: fetch a user's lists / one list, and push individual changes. Methods throw on failure.
+- **`ListRepository`** — what ViewModels use. A change is written locally first, then (signed-in only) queued to Supabase; one consumer sends the queue in order. `refreshLists(userId)` / `refreshList(listId)` overwrite the local copy with the server's, and are skipped/retried if a local change happened while fetching, so a refresh can't undo a change still on its way up.
+
+Guests and signed-in users share this path. Rows are owned by `lists.user_id`: the account id, or `GUEST_OWNER_ID` (`"guest"`). Guests never hit the network, and their lists (and the guest-mode flag, in the `settings` table) survive restarts. Leaving guest mode keeps the guest's lists on the device.
+
+`DashboardViewModel` and `PersonalListsViewModel` observe the current owner's lists and call `refreshLists` on entry. `CheckListViewModel` mirrors `observeList` into its state, applies edits to on-screen rows immediately (ahead of the store echoing them), and holds store updates back while a drag is in progress.
+
+**Not done yet (next slices):** there is no outbox — a change that fails to reach Supabase is only logged and the next successful refresh overwrites it; no `updated_at`/`deleted_at` delta pull (the local columns exist but are unused); guest lists are not moved into the account on sign-in.
+
+**iOS:** the framework is static, so the app target links SQLite itself (`OTHER_LDFLAGS = -lsqlite3` in the Xcode project).
 
 ### Login Screen Layout
 
@@ -134,14 +142,14 @@ Two different patterns by design:
 
 ### Drag-and-drop ordering (Phase 2)
 
-- **Storage.** `sections.position` and `items.position` are `double precision`. Rows are read `order by position, id`. A moved row takes the midpoint of its new neighbours (`Positioning.between`), so a drop is normally a single-row `PATCH`; when neighbours are closer than `Positioning.MIN_GAP` (or tied) the whole container is renumbered 1, 2, 3… New rows append at `max + 1`. The pure logic is in `checklist/domain/Positioning.kt` (`withItemMoved`, `withSectionMoved`). Schema changes are kept as SQL in `project_docs/migrations/` and applied by hand in the Supabase SQL editor.
+- **Storage.** `sections.position` and `items.position` are `double precision`. Rows are read `order by position, id`. A moved row takes the midpoint of its new neighbours (`Positioning.between`), so a drop is normally a single-row `PATCH`; when neighbours are closer than `Positioning.MIN_GAP` (or tied) the whole container is renumbered 1, 2, 3… New rows append at `max + 1`. The pure logic is in `checklist/domain/Positioning.kt` (`withItemMoved`, `withSectionMoved`). Schema changes are kept as SQL in `project_docs/migrations/` and applied by hand in the Supabase SQL editor (`001_positions.sql`, `002_uuid_ids.sql`).
 - **Flat list.** `CheckListScreen` is one `LazyColumn` over `ChecklistRow`s (`Header` / `Item` / `AddItem`, built by `buildChecklistRows` in `components/ChecklistRows.kt`), reordered with `sh.calvin.reorderable`. Flattening is what lets an item be dragged straight into another section: `resolveItemDrop` puts it in the section whose header is nearest above it. Only headers and items are wrapped in `ReorderableItem`, so only they are move targets.
-- **Gesture.** Drags start from a `DragHandle` at the left of each item row and section header (`draggableHandle`), never from the row itself — that keeps reordering out of the tap-to-rename / swipe-to-delete gesture space. Rows that are still being saved (`id == null`) can't be dragged.
+- **Gesture.** Drags start from a `DragHandle` at the left of each item row and section header (`draggableHandle`), never from the row itself — that keeps reordering out of the tap-to-rename / swipe-to-delete gesture space. Every row has its id from creation, so any row can be dragged.
 - **Section drag collapses everything.** While a header is in the air, `buildChecklistRows(collapseAll = true)` shows headers only; the user's own collapsed set comes back on drop. The collapse is gated on `reorderableState.isAnyItemDragging`, not on `onDragStarted`: the library records the row's starting offset when it picks it up, and collapsing earlier moves the row out from under the finger.
 - **Dragged item in a collapsed section.** The dragged item stays in the row list even inside a collapsed section (a row that leaves the list ends the drag); dropping there appends it and expands the section.
-- **Persistence.** `CheckListViewModel.moveItem` / `moveSection` only touch local state during the drag. `commitReorder()` (called on drop) diffs against a snapshot taken at the first move and writes just the rows whose position or section changed — to `SupabaseRepository.moveItem/moveSection`, or `GuestListStore` for guests.
-- **Row keys.** `Section.rowKey` / `SectionItem.rowKey` prefer a client-only `clientKey` assigned when a row is created on-device, then the id. That keeps the LazyColumn key stable when an optimistic row's insert returns and its id flips from null, so focus and an in-progress edit survive. Guest rows don't get a client key; `GuestListStore` assigns all guest ids from one session-wide counter.
+- **Persistence.** `CheckListViewModel.moveItem` / `moveSection` only touch local state during the drag. `commitReorder()` (called on drop) diffs against a snapshot taken at the first move and writes just the rows whose position or section changed, through `ListRepository.applyMoves`.
+- **Row keys.** `Section.rowKey` / `SectionItem.rowKey` are the row's id with a type prefix. Ids are assigned on-device and never change, so the LazyColumn key is stable from the moment a row is created.
 
 ### Current phase
 
-Phases 0 and 1 are complete. Phase 2 (drag-and-drop ordering) is implemented; Phase 3 (offline-first) is next. See `project_docs/PRD.md` for the full roadmap and rationale.
+Phases 0 and 1 are complete. Phase 2 (drag-and-drop ordering) is implemented. Phase 3 (offline-first) is in progress: slice 1 (local store as the UI's source of truth, UUID ids, persistent guest data) is implemented; the outbox + delta sync and the guest → account migration are next. See `project_docs/PRD.md` for the full roadmap and rationale.

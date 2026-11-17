@@ -27,7 +27,7 @@ import org.jetbrains.compose.ui.tooling.preview.Preview
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ItemInserter(
-    listId: Int,
+    listId: String,
     sections: List<Section>,
     onItemInserted: (SectionItem) -> Unit,
     onSectionSelected: (Section) -> Unit, // need to use this to check if section exists or not
@@ -185,7 +185,7 @@ fun ItemInserter(
 @Composable
 fun ItemInserterPreview() {
     ItemInserter(
-        listId = 0,
+        listId = "",
         sections = emptyList(),
         onItemInserted = {},
         onSectionSelected = {},

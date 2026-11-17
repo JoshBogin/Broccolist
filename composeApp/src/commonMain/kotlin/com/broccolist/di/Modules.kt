@@ -10,6 +10,9 @@ import org.koin.core.module.Module
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.dsl.module
 
+/** File name of the on-device SQLite database, shared by both platforms. */
+const val DATABASE_NAME = "broccolist.db"
+
 expect val platformModule: Module
 
 val sharedModule = module {

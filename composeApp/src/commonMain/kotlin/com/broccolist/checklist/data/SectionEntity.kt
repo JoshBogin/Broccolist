@@ -5,9 +5,10 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class SectionEntity(
-    val id: Int? = null,
+    /** Client-generated UUID. */
+    val id: String,
     val name: String,
     @SerialName("list_id")
-    val listId: Int,
+    val listId: String,
     val position: Double? = null,
 )

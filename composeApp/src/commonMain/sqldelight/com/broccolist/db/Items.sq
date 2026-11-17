@@ -1,0 +1,64 @@
+-- Local mirror of the server's `items` table.
+CREATE TABLE items (
+    id TEXT NOT NULL PRIMARY KEY,
+    section_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    is_checked INTEGER AS kotlin.Boolean NOT NULL DEFAULT 0,
+    position REAL NOT NULL,
+    updated_at TEXT,
+    deleted_at TEXT
+);
+
+CREATE INDEX items_section_position_idx ON items (section_id, position);
+
+selectByList:
+SELECT items.* FROM items
+JOIN sections ON sections.id = items.section_id
+WHERE sections.list_id = ?
+ORDER BY items.position, items.id;
+
+selectByOwner:
+SELECT items.* FROM items
+JOIN sections ON sections.id = items.section_id
+JOIN lists ON lists.id = sections.list_id
+WHERE lists.user_id = ?
+ORDER BY items.position, items.id;
+
+countByName:
+SELECT COUNT(*) FROM items WHERE section_id = ? AND name = ?;
+
+maxPosition:
+SELECT MAX(position) AS max_position FROM items WHERE section_id = ?;
+
+upsert:
+INSERT OR REPLACE INTO items (id, section_id, name, is_checked, position)
+VALUES (?, ?, ?, ?, ?);
+
+updateContent:
+UPDATE items SET name = ?, is_checked = ? WHERE id = ?;
+
+move:
+UPDATE items SET section_id = ?, position = ? WHERE id = ?;
+
+deleteById:
+DELETE FROM items WHERE id = ?;
+
+deleteBySection:
+DELETE FROM items WHERE section_id = ?;
+
+deleteByList:
+DELETE FROM items WHERE section_id IN (SELECT id FROM sections WHERE list_id = ?);
+
+deleteByOwner:
+DELETE FROM items WHERE section_id IN (
+    SELECT sections.id FROM sections
+    JOIN lists ON lists.id = sections.list_id
+    WHERE lists.user_id = ?
+);
+
+deleteExceptOwners:
+DELETE FROM items WHERE section_id IN (
+    SELECT sections.id FROM sections
+    JOIN lists ON lists.id = sections.list_id
+    WHERE lists.user_id NOT IN ?
+);

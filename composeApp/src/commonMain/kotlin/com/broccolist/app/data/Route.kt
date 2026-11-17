@@ -44,7 +44,7 @@ sealed interface Route {
      * supports multiple personal lists per user.
      */
     @Serializable
-    data class CheckList(val listId: Int) : Route
+    data class CheckList(val listId: String) : Route
 
     /** Step 1 of password reset — user enters email to request a link. */
     @Serializable

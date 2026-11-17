@@ -7,6 +7,7 @@ plugins {
     alias(libs.plugins.composeCompiler)
     alias(libs.plugins.ksp)
     alias(libs.plugins.detekt)
+    alias(libs.plugins.sqldelight)
     kotlin("plugin.serialization") version libs.versions.kotlin
 }
 
@@ -44,6 +45,7 @@ kotlin {
             implementation(libs.koin.android)
             implementation(libs.koin.androidx.compose)
             implementation(libs.ktor.client.okhttp)
+            implementation(libs.sqldelight.android.driver)
         }
         commonMain.dependencies {
             implementation(compose.runtime)
@@ -79,18 +81,37 @@ kotlin {
             implementation(libs.compose.auth.ui)
 
             implementation(libs.reorderable)
+            implementation(libs.sqldelight.runtime)
         }
 
         commonTest.dependencies {
             implementation(libs.kotlin.test)
+            implementation(libs.kotlinx.coroutines.test)
+        }
+
+        // Tests that need a real SQLite database run on the JVM against an
+        // in-memory JDBC driver (`./gradlew testDebugUnitTest`).
+        val androidUnitTest by getting {
+            dependencies {
+                implementation(libs.sqldelight.sqlite.driver)
+            }
         }
 
         iosMain.dependencies {
             implementation(libs.ktor.client.darwin)
+            implementation(libs.sqldelight.native.driver)
         }
 
         dependencies {
             // ksp dependencies if needed
+        }
+    }
+}
+
+sqldelight {
+    databases {
+        create("BroccolistDatabase") {
+            packageName.set("com.broccolist.db")
         }
     }
 }

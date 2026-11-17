@@ -84,10 +84,8 @@ internal fun ItemRow(
     // unfocused, and the cursor + keyboard appear when focused. No separate
     // Text/TextField swap, no extra clickable competing with draggable.
     //
-    // Deliberately NOT keyed on item.id: an optimistic item starts with
-    // id == null and gets its real id when the insert returns. Keying on the
-    // id would reset the draft and drop focus at that moment, losing an
-    // in-progress edit. The LaunchedEffect below keeps the draft in sync.
+    // The draft is remembered for the life of the row (rows are keyed by item
+    // id); the LaunchedEffect below keeps it in sync with outside changes.
     var draftName by remember { mutableStateOf(item.name) }
     val interactionSource = remember { MutableInteractionSource() }
     val isFocused by interactionSource.collectIsFocusedAsState()

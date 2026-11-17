@@ -14,54 +14,63 @@ class SupabaseRepositoryImpl(
     private val client: SupabaseClient
 ) : SupabaseRepository {
     override suspend fun getListsForUser(userId: String): List<CheckList> {
-        return try {
-            val listEntities = selectListsForUser(userId)
-            val listIds = listEntities.mapNotNull { it.id }
-            if (listIds.isEmpty()) return emptyList()
+        val listEntities = client.from("lists").select {
+            filter { CheckListEntity::userId eq userId }
+        }.decodeList<CheckListEntity>()
+        return withSectionsAndItems(listEntities)
+    }
 
-            // Three bulk queries (lists → sections → items) instead of one
-            // per list / section, so the dashboard and Personal Lists screens
-            // get real item counts without an N+1 fan-out.
-            val sectionEntities = client.from("sections").select {
-                filter { SectionEntity::listId isIn listIds }
+    override suspend fun getListById(listId: String): CheckList? {
+        val listEntities = client.from("lists").select {
+            filter { CheckListEntity::id eq listId }
+        }.decodeList<CheckListEntity>()
+        return withSectionsAndItems(listEntities).firstOrNull()
+    }
+
+    /**
+     * Two bulk queries (sections, then items) for however many lists there
+     * are, rather than one per list / section.
+     */
+    private suspend fun withSectionsAndItems(listEntities: List<CheckListEntity>): List<CheckList> {
+        val listIds = listEntities.map { it.id }
+        if (listIds.isEmpty()) return emptyList()
+
+        val sectionEntities = client.from("sections").select {
+            filter { SectionEntity::listId isIn listIds }
+            byPosition()
+        }.decodeList<SectionEntity>()
+
+        val sectionIds = sectionEntities.map { it.id }
+        val itemsBySection = if (sectionIds.isEmpty()) {
+            emptyMap()
+        } else {
+            client.from("items").select {
+                filter { ItemEntity::sectionId isIn sectionIds }
                 byPosition()
-            }.decodeList<SectionEntity>()
+            }.decodeList<ItemEntity>().groupBy { it.sectionId }
+        }
 
-            val sectionIds = sectionEntities.mapNotNull { it.id }
-            val itemsBySection = if (sectionIds.isEmpty()) {
-                emptyMap()
-            } else {
-                client.from("items").select {
-                    filter { ItemEntity::sectionId isIn sectionIds }
-                    byPosition()
-                }.decodeList<ItemEntity>().groupBy { it.sectionId }
-            }
-
-            val sectionsByList = sectionEntities.groupBy { it.listId }.mapValues { (_, entities) ->
-                entities.map { entity ->
-                    Section(
-                        id = entity.id,
-                        section = GrocerySection.fromString(entity.name),
-                        items = itemsBySection[entity.id].orEmpty().map { it.toDomain() },
-                        listId = entity.listId,
-                        position = entity.position ?: 0.0,
-                    )
-                }
-            }
-
-            listEntities.map { entity ->
-                CheckList(
+        val sectionsByList = sectionEntities.groupBy { it.listId }.mapValues { (_, entities) ->
+            entities.map { entity ->
+                Section(
                     id = entity.id,
-                    name = entity.name,
-                    createdAt = entity.createdAt,
-                    editedAt = entity.editedAt,
-                    sections = sectionsByList[entity.id].orEmpty(),
-                    userId = entity.userId,
+                    section = GrocerySection.fromString(entity.name),
+                    items = itemsBySection[entity.id].orEmpty().map { it.toDomain() },
+                    listId = entity.listId,
+                    position = entity.position ?: 0.0,
                 )
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
+        }
+
+        return listEntities.map { entity ->
+            CheckList(
+                id = entity.id,
+                name = entity.name,
+                createdAt = entity.createdAt,
+                editedAt = entity.editedAt,
+                sections = sectionsByList[entity.id].orEmpty(),
+                userId = entity.userId,
+            )
         }
     }
 
@@ -79,262 +88,114 @@ class SupabaseRepositoryImpl(
         order("id", Order.ASCENDING)
     }
 
-    override suspend fun getListById(listId: Int): CheckList? {
-        return try {
-            val entity = client.from("lists").select {
-                filter { CheckListEntity::id eq listId }
-            }.decodeList<CheckListEntity>().firstOrNull() ?: return null
-            CheckList(
-                id = entity.id,
-                name = entity.name,
-                createdAt = entity.createdAt,
-                editedAt = entity.editedAt,
-                sections = getSections(entity.id ?: 0),
-                userId = entity.userId,
+    override suspend fun upsertList(list: CheckList) {
+        val now = Clock.System.now().toString()
+        client.from("lists").upsert(
+            CheckListEntity(
+                id = list.id,
+                createdAt = list.createdAt ?: now,
+                editedAt = list.editedAt ?: now,
+                name = list.name,
+                userId = list.userId,
             )
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
+        )
+    }
+
+    override suspend fun renameList(listId: String, name: String, editedAt: String) {
+        client.from("lists").update(
+            {
+                CheckListEntity::name setTo name
+                // Stamped by the client so "recently edited" ordering reflects
+                // the rename. A server trigger takes this over with delta sync.
+                CheckListEntity::editedAt setTo editedAt
+            }
+        ) {
+            filter { CheckListEntity::id eq listId }
         }
     }
 
-    override suspend fun createList(name: String, userId: String): CheckList? {
-        return try {
-            val inserted = client.from("lists").insert(
-                CheckListEntity(name = name, userId = userId)
-            ) { select() }.decodeSingle<CheckListEntity>()
-            CheckList(
-                id = inserted.id,
-                name = inserted.name,
-                createdAt = inserted.createdAt,
-                editedAt = inserted.editedAt,
-                sections = emptyList(),
-                userId = inserted.userId,
+    override suspend fun deleteList(listId: String) {
+        client.from("lists").delete {
+            filter { CheckListEntity::id eq listId }
+        }
+    }
+
+    override suspend fun upsertSection(section: Section) {
+        client.from("sections").upsert(
+            SectionEntity(
+                id = section.id,
+                name = section.section.displayName,
+                listId = section.listId,
+                position = section.position,
             )
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
+        )
     }
 
-    override suspend fun renameList(listId: Int, name: String) {
-        try {
-            client.from("lists").update(
-                {
-                    CheckListEntity::name setTo name
-                    // Bumped client-side so "recently edited" ordering reflects
-                    // the rename. Phase 3 replaces this with a server trigger.
-                    CheckListEntity::editedAt setTo Clock.System.now().toString()
-                }
-            ) {
-                filter { CheckListEntity::id eq listId }
+    override suspend fun renameSection(sectionId: String, name: String) {
+        client.from("sections").update(
+            {
+                SectionEntity::name setTo name
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        ) {
+            filter { SectionEntity::id eq sectionId }
         }
     }
 
-    override suspend fun deleteList(listId: Int) {
-        try {
-            client.from("lists").delete {
-                filter { CheckListEntity::id eq listId }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+    override suspend fun deleteSection(sectionId: String) {
+        client.from("sections").delete {
+            filter { SectionEntity::id eq sectionId }
         }
     }
 
-    private suspend fun selectListsForUser(userId: String): List<CheckListEntity> {
-        return client.from("lists").select {
-            filter { CheckListEntity::userId eq userId }
-            order("edited_at", Order.DESCENDING)
-        }.decodeList<CheckListEntity>()
-    }
-
-    override suspend fun getSections(listId: Int): List<Section> {
-        return try {
-            client.from("sections").select {
-                filter {
-                    SectionEntity::listId eq listId
-                }
-                byPosition()
-            }.decodeList<SectionEntity>().map { entity ->
-                Section(
-                    id = entity.id,
-                    section = GrocerySection.fromString(entity.name),
-                    items = getItems(entity.id ?: 0),
-                    listId = entity.listId,
-                    position = entity.position ?: 0.0,
-                )
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
-        }
-    }
-
-    override suspend fun getItems(sectionId: Int): List<SectionItem> {
-        return try {
-            client.from("items").select {
-                filter {
-                    ItemEntity::sectionId eq sectionId
-                }
-                byPosition()
-            }.decodeList<ItemEntity>().map { it.toDomain() }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
-        }
-    }
-
-    override suspend fun addSection(section: Section): Section? {
-        return try {
-            client.from("sections").insert(
-                SectionEntity(
-                    name = section.section.displayName,
-                    listId = section.listId,
-                    position = section.position,
-                )
-            ) {
-                select()
-            }.decodeSingle<SectionEntity>().let { entity ->
-                Section(
-                    id = entity.id,
-                    section = section.section,
-                    items = emptyList(),
-                    listId = entity.listId,
-                    position = entity.position ?: section.position,
-                )
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
-
-    override suspend fun removeSection(section: Section) {
-        try {
-            client.from("sections").delete {
-                filter {
-                    SectionEntity::id eq section.id
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    override suspend fun updateSection(section: Section) {
-        try {
-            client.from("sections").update(
-                {
-                    SectionEntity::name setTo section.section.displayName
-                }
-            ) {
-                filter {
-                    SectionEntity::id eq section.id
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    override suspend fun addItem(item: SectionItem): SectionItem? {
-        return try {
-            client.from("items").insert(
-                ItemEntity(
-                    name = item.name,
-                    isChecked = item.isChecked,
-                    sectionId = item.sectionId,
-                    position = item.position,
-                )
-            ) {
-                select()
-            }.decodeSingle<ItemEntity>().toDomain()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
-
-    override suspend fun removeItem(item: SectionItem) {
-        try {
-            client.from("items").delete {
-                filter {
-                    ItemEntity::id eq item.id
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    override suspend fun updateItem(item: SectionItem) {
-        try {
-            client.from("items").update(
-                {
-                    ItemEntity::name setTo item.name
-                    ItemEntity::isChecked setTo item.isChecked
-                }
-            ) {
-                filter {
-                    ItemEntity::id eq item.id
-                }
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
-        }
-    }
-
-    override suspend fun addItemWithSection(item: SectionItem, section: Section) {
-        val insertedSection = client.from("sections")
-            .insert(
-                SectionEntity(
-                    name = section.section.displayName,
-                    listId = section.listId,
-                    position = section.position,
-                )
-            ) {
-                select()
-            }.decodeSingle<SectionEntity>()
-
-        client.from("items").insert(
+    override suspend fun upsertItem(item: SectionItem) {
+        val sectionId = requireNotNull(item.sectionId) { "Item ${item.id} has no section" }
+        client.from("items").upsert(
             ItemEntity(
+                id = item.id,
                 name = item.name,
                 isChecked = item.isChecked,
-                sectionId = insertedSection.id ?: 0,
+                sectionId = sectionId,
                 position = item.position,
             )
         )
     }
 
-    override suspend fun moveItem(itemId: Int, sectionId: Int, position: Double) {
-        try {
-            client.from("items").update(
-                {
-                    ItemEntity::sectionId setTo sectionId
-                    ItemEntity::position setTo position
-                }
-            ) {
-                filter { ItemEntity::id eq itemId }
+    override suspend fun updateItem(item: SectionItem) {
+        // Only the columns this edit owns, so it can't undo a concurrent move.
+        client.from("items").update(
+            {
+                ItemEntity::name setTo item.name
+                ItemEntity::isChecked setTo item.isChecked
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        ) {
+            filter { ItemEntity::id eq item.id }
         }
     }
 
-    override suspend fun moveSection(sectionId: Int, position: Double) {
-        try {
-            client.from("sections").update(
-                {
-                    SectionEntity::position setTo position
-                }
-            ) {
-                filter { SectionEntity::id eq sectionId }
+    override suspend fun deleteItem(itemId: String) {
+        client.from("items").delete {
+            filter { ItemEntity::id eq itemId }
+        }
+    }
+
+    override suspend fun moveItem(itemId: String, sectionId: String, position: Double) {
+        client.from("items").update(
+            {
+                ItemEntity::sectionId setTo sectionId
+                ItemEntity::position setTo position
             }
-        } catch (e: Exception) {
-            e.printStackTrace()
+        ) {
+            filter { ItemEntity::id eq itemId }
+        }
+    }
+
+    override suspend fun moveSection(sectionId: String, position: Double) {
+        client.from("sections").update(
+            {
+                SectionEntity::position setTo position
+            }
+        ) {
+            filter { SectionEntity::id eq sectionId }
         }
     }
 }

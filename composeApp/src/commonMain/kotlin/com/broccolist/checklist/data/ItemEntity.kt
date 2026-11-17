@@ -5,12 +5,12 @@ import kotlinx.serialization.Serializable
 
 @Serializable
 data class ItemEntity(
-    val id: Int? = null,
+    /** Client-generated UUID. */
+    val id: String,
     val name: String,
     @SerialName("is_checked")
     val isChecked: Boolean,
     @SerialName("section_id")
-    val sectionId: Int? = null,
-    // Null is left out of the request body, so the column default applies.
+    val sectionId: String,
     val position: Double? = null,
 )

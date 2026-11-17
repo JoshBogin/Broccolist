@@ -1,8 +1,25 @@
 # Broccolist — Product Requirements Document
 
-**Status:** Phase 0 complete; Phase 1 in progress (dashboard + multi-list scaffolding shipped; inline rename shipped).
-**Last updated:** 2026-06-12
+**Status:** Phases 0–2 complete; Phase 3 (offline-first) in progress — slice 1 implemented.
+**Last updated:** 2026-11-16
 **Owner:** Josh Bogin
+
+## Phase 3 progress
+
+Phase 3 is being built in three slices on `feature/phase-3/offline-first`.
+
+**Slice 1 — local store (implemented):**
+
+- **Client-generated UUID ids.** `lists`, `sections` and `items` are keyed by UUIDs made on the device, on the server and locally. A row has its final id at creation, so offline creates need no id remapping, inserts are idempotent upserts, and the Phase 2 `clientKey` / null-id workarounds are gone. Server migration: `project_docs/migrations/002_uuid_ids.sql` (keeps existing rows; recreates the RLS policies; older builds stop working once it has run).
+- **SQLDelight is what the UI reads.** `LocalListRepository` (SQLite) + `SupabaseRepository` (remote only) + `ListRepository` (what ViewModels use: write locally, then queue the change to Supabase in order). Lists show immediately and without a connection.
+- **Guest data persists.** The in-memory `GuestListStore` is gone; guest lists are ordinary local rows owned by the sentinel `"guest"`, and the guest-mode flag is stored too, so a guest who restarts the app lands back in their lists. Leaving guest mode keeps the lists. This settles the "guest identifier" open question in favour of the fixed sentinel.
+- **Sign-out wipes account data from the device** (guest rows are kept), settling the "guest data on sign-out" open question.
+
+**Slice 1 limitations:** a signed-in change that fails to reach Supabase is not retried, and the next successful refresh overwrites it. Refresh is a full overwrite of the local copy from the server, not a delta.
+
+**Slice 2 — sync (not started):** outbox with retry/backoff, server-maintained `updated_at` / `deleted_at` with soft deletes, delta pull with per-list cursors, rollback of failed position writes.
+
+**Slice 3 — guest → account migration (not started):** on sign-in, re-tag the guest's local rows to the account and upload them.
 
 ## Phase 1 progress (this session)
 

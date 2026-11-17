@@ -2,94 +2,81 @@ package com.broccolist.personallists.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.broccolist.checklist.data.SupabaseRepository
+import com.broccolist.checklist.data.ListRepository
 import com.broccolist.checklist.domain.CheckList
-import com.broccolist.core.data.GuestListStore
+import com.broccolist.checklist.domain.GUEST_OWNER_ID
 import com.broccolist.core.data.GuestModeRepository
 import io.github.jan.supabase.auth.user.UserSession
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * ViewModel backing the Personal Lists index. Authenticated users sync
- * through [SupabaseRepository]; guests read/write via [GuestListStore].
- * Phase 3 will collapse the two paths once SQLDelight is the source of
- * truth on both sides.
+ * ViewModel backing the Personal Lists index. Guests and signed-in users take
+ * the same path through [ListRepository]; the only difference is whose lists
+ * are shown.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class PersonalListsViewModel(
-    private val supabaseRepository: SupabaseRepository,
+    private val listRepository: ListRepository,
     private val guestModeRepository: GuestModeRepository,
-    private val guestListStore: GuestListStore,
 ) : ViewModel() {
 
-    private val _authenticatedLists = MutableStateFlow<List<CheckList>>(emptyList())
-    private var cachedUserSession: UserSession? = null
+    /** The signed-in account, if any; set by [refresh]. */
+    private val userId = MutableStateFlow<String?>(null)
+
+    /** Whose lists these are: the guest's, the account's, or nobody's yet. */
+    private val ownerId = combine(guestModeRepository.isGuest, userId) { isGuest, userId ->
+        if (isGuest) GUEST_OWNER_ID else userId
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, initialOwnerId())
 
     val state = combine(
         guestModeRepository.isGuest,
-        guestListStore.lists,
-        _authenticatedLists,
-    ) { isGuest, guestLists, authLists ->
-        PersonalListsState(
-            isGuest = isGuest,
-            lists = if (isGuest) guestLists else authLists,
-        )
+        ownerId.flatMapLatest { ownerId ->
+            if (ownerId == null) flowOf(emptyList()) else listRepository.observeLists(ownerId)
+        },
+    ) { isGuest, lists ->
+        PersonalListsState(isGuest = isGuest, lists = lists)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.Eagerly,
         initialValue = PersonalListsState(),
     )
 
+    private fun initialOwnerId(): String? =
+        if (guestModeRepository.isGuest.value) GUEST_OWNER_ID else null
+
+    /**
+     * Point the screen at the supplied session (null for a guest) and, for a
+     * signed-in user, pull the server's latest into the local store.
+     */
     fun refresh(userSession: UserSession?) {
-        cachedUserSession = userSession
-        val userId = userSession?.user?.id ?: return
-        viewModelScope.launch {
-            _authenticatedLists.value = supabaseRepository.getListsForUser(userId)
-        }
+        val id = userSession?.user?.id?.takeIf { it.isNotBlank() }
+        userId.value = id
+        if (id == null) return
+        viewModelScope.launch { listRepository.refreshLists(id) }
     }
 
     fun createList(name: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
-        if (guestModeRepository.isGuest.value) {
-            guestListStore.createList(trimmed)
-            return
-        }
-        val userId = cachedUserSession?.user?.id ?: return
-        viewModelScope.launch {
-            val created = supabaseRepository.createList(trimmed, userId) ?: return@launch
-            _authenticatedLists.update { it + created }
-        }
+        val owner = ownerId.value ?: return
+        viewModelScope.launch { listRepository.createList(trimmed, owner) }
     }
 
-    fun renameList(listId: Int, newName: String) {
+    fun renameList(listId: String, newName: String) {
         val trimmed = newName.trim()
         if (trimmed.isEmpty()) return
-        if (guestModeRepository.isGuest.value) {
-            guestListStore.renameList(listId, trimmed)
-            return
-        }
-        viewModelScope.launch {
-            supabaseRepository.renameList(listId, trimmed)
-            _authenticatedLists.update { lists ->
-                lists.map { if (it.id == listId) it.copy(name = trimmed) else it }
-            }
-        }
+        viewModelScope.launch { listRepository.renameList(listId, trimmed) }
     }
 
-    fun deleteList(listId: Int) {
-        if (guestModeRepository.isGuest.value) {
-            guestListStore.deleteList(listId)
-            return
-        }
-        viewModelScope.launch {
-            supabaseRepository.deleteList(listId)
-            _authenticatedLists.update { lists -> lists.filter { it.id != listId } }
-        }
+    fun deleteList(listId: String) {
+        viewModelScope.launch { listRepository.deleteList(listId) }
     }
 }
 

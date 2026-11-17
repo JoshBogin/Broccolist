@@ -59,7 +59,7 @@ fun DashboardScreenRoute(
     onPersonalLists: () -> Unit,
     onSharedLists: () -> Unit,
     onRecipes: () -> Unit,
-    onOpenList: (listId: Int) -> Unit,
+    onOpenList: (listId: String) -> Unit,
 ) {
     val state by viewModel.state.collectAsState()
 
@@ -86,7 +86,7 @@ fun DashboardScreen(
     onPersonalLists: () -> Unit,
     onSharedLists: () -> Unit,
     onRecipes: () -> Unit,
-    onOpenList: (listId: Int) -> Unit,
+    onOpenList: (listId: String) -> Unit,
 ) {
     Column(
         modifier = Modifier
@@ -144,7 +144,7 @@ fun DashboardScreen(
                 )
                 Spacer(Modifier.height(12.dp))
                 state.recentLists.forEachIndexed { index, list ->
-                    RecentListCard(list = list, onClick = { list.id?.let(onOpenList) })
+                    RecentListCard(list = list, onClick = { onOpenList(list.id) })
                     if (index < state.recentLists.lastIndex) Spacer(Modifier.height(12.dp))
                 }
             }

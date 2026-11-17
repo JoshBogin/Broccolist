@@ -1,0 +1,53 @@
+-- Local mirror of the server's `sections` table. Children are removed by the
+-- queries below rather than by foreign keys, so nothing depends on the
+-- per-connection `foreign_keys` pragma being switched on.
+CREATE TABLE sections (
+    id TEXT NOT NULL PRIMARY KEY,
+    list_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    position REAL NOT NULL,
+    updated_at TEXT,
+    deleted_at TEXT
+);
+
+CREATE INDEX sections_list_position_idx ON sections (list_id, position);
+
+selectByList:
+SELECT * FROM sections WHERE list_id = ? ORDER BY position, id;
+
+selectByOwner:
+SELECT sections.* FROM sections
+JOIN lists ON lists.id = sections.list_id
+WHERE lists.user_id = ?
+ORDER BY sections.position, sections.id;
+
+selectById:
+SELECT * FROM sections WHERE id = ?;
+
+selectByListAndName:
+SELECT * FROM sections WHERE list_id = ? AND name = ? ORDER BY position, id LIMIT 1;
+
+maxPosition:
+SELECT MAX(position) AS max_position FROM sections WHERE list_id = ?;
+
+upsert:
+INSERT OR REPLACE INTO sections (id, list_id, name, position)
+VALUES (?, ?, ?, ?);
+
+rename:
+UPDATE sections SET name = ? WHERE id = ?;
+
+move:
+UPDATE sections SET position = ? WHERE id = ?;
+
+deleteById:
+DELETE FROM sections WHERE id = ?;
+
+deleteByList:
+DELETE FROM sections WHERE list_id = ?;
+
+deleteByOwner:
+DELETE FROM sections WHERE list_id IN (SELECT id FROM lists WHERE user_id = ?);
+
+deleteExceptOwners:
+DELETE FROM sections WHERE list_id IN (SELECT id FROM lists WHERE user_id NOT IN ?);

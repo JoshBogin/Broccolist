@@ -2,6 +2,7 @@ package com.broccolist.app.presentation
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.broccolist.checklist.data.ListRepository
 import com.broccolist.core.data.AuthApi
 import com.broccolist.core.data.GuestModeRepository
 import com.broccolist.core.data.SessionLoader
@@ -15,6 +16,7 @@ class AppViewModel(
     private val authApi: AuthApi,
     private val guestModeRepository: GuestModeRepository,
     private val sessionLoader: SessionLoader,
+    private val listRepository: ListRepository,
 ) : ViewModel() {
     init {
         // Load the saved session (idempotent — on Android the process
@@ -22,17 +24,23 @@ class AppViewModel(
         sessionLoader.start()
 
         // If a guest later signs in (email/password, Google, or via email
-        // verification deep link), drop the guest flag so downstream
-        // ViewModels stop short-circuiting Supabase calls. Without this,
-        // CheckListViewModel would still treat the user as a guest and
-        // write only to in-memory state. Phase 3 will replace this with an
-        // explicit migration step that uploads the in-memory data first.
+        // verification deep link), drop the guest flag so list changes start
+        // going to Supabase. The guest's own lists stay on the device,
+        // untouched; moving them into the account is a later step.
+        //
+        // The same stream keeps the device's copy of account data honest:
+        // signing out removes it, and signing in removes anything a previous
+        // account left behind.
         viewModelScope.launch {
             authApi.sessionStatus().collect { status ->
-                if (status is SessionStatus.Authenticated &&
-                    guestModeRepository.isGuest.value
-                ) {
-                    guestModeRepository.exitGuestMode()
+                when (status) {
+                    is SessionStatus.Authenticated -> {
+                        if (guestModeRepository.isGuest.value) guestModeRepository.exitGuestMode()
+                        status.session.user?.id?.let { listRepository.clearOtherAccounts(it) }
+                    }
+                    is SessionStatus.NotAuthenticated ->
+                        if (status.isSignOut) listRepository.clearAccountData()
+                    else -> Unit
                 }
             }
         }

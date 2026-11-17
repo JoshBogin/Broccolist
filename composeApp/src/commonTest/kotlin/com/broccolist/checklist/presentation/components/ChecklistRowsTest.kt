@@ -8,11 +8,16 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 class ChecklistRowsTest {
-    private fun item(id: Int?, sectionId: Int, name: String = "item$id") =
-        SectionItem(id = id, name = name, isChecked = false, sectionId = sectionId)
+    private fun item(id: Int, sectionId: Int) =
+        SectionItem(id = id.toString(), name = "item$id", isChecked = false, sectionId = sectionId.toString())
 
     private fun section(id: Int, vararg items: SectionItem) =
-        Section(id = id, section = GrocerySection.Custom("section$id"), items = items.toList(), listId = 1)
+        Section(
+            id = id.toString(),
+            section = GrocerySection.Custom("section$id"),
+            items = items.toList(),
+            listId = "list",
+        )
 
     private val sections = listOf(
         section(10, item(1, 10), item(2, 10)),
@@ -51,28 +56,21 @@ class ChecklistRowsTest {
     }
 
     @Test
-    fun clientKeyWinsOverIdSoTheKeySurvivesTheInsertReturning() {
-        val pending = item(null, 10, "milk").copy(clientKey = "c0")
-        val saved = pending.copy(id = 42)
-        assertEquals(pending.rowKey, saved.rowKey)
-    }
-
-    @Test
     fun dropWithinSection() {
         // item 2 takes item 1's place
-        assertEquals(ItemDrop(2, 10, 0), resolveItemDrop(rows(), "item:2", "item:1"))
+        assertEquals(ItemDrop("2", "10", 0), resolveItemDrop(rows(), "item:2", "item:1"))
         // item 1 takes item 2's place
-        assertEquals(ItemDrop(1, 10, 1), resolveItemDrop(rows(), "item:1", "item:2"))
+        assertEquals(ItemDrop("1", "10", 1), resolveItemDrop(rows(), "item:1", "item:2"))
     }
 
     @Test
     fun draggingDownPastAHeaderEntersThatSectionAtTheTop() {
-        assertEquals(ItemDrop(2, 20, 0), resolveItemDrop(rows(), "item:2", "section:20"))
+        assertEquals(ItemDrop("2", "20", 0), resolveItemDrop(rows(), "item:2", "section:20"))
     }
 
     @Test
     fun draggingUpPastAHeaderLandsAtTheEndOfTheSectionAbove() {
-        assertEquals(ItemDrop(3, 10, 2), resolveItemDrop(rows(), "item:3", "section:20"))
+        assertEquals(ItemDrop("3", "10", 2), resolveItemDrop(rows(), "item:3", "section:20"))
     }
 
     @Test
@@ -83,18 +81,11 @@ class ChecklistRowsTest {
     @Test
     fun droppingIntoACollapsedSectionAppends() {
         val collapsed = rows(collapsed = setOf("section:20"))
-        assertEquals(ItemDrop(2, 20, Int.MAX_VALUE), resolveItemDrop(collapsed, "item:2", "section:20"))
+        assertEquals(ItemDrop("2", "20", Int.MAX_VALUE), resolveItemDrop(collapsed, "item:2", "section:20"))
     }
 
     @Test
-    fun unsavedOrUnknownRowsCannotBeDropped() {
-        val withPending = buildChecklistRows(
-            listOf(section(10, item(1, 10), item(null, 10, "pending"))),
-            emptySet(),
-            collapseAll = false,
-            draggingItemKey = null,
-        )
-        assertNull(resolveItemDrop(withPending, "item:pending:10:pending", "item:1"))
+    fun unknownRowsCannotBeDropped() {
         assertNull(resolveItemDrop(rows(), "item:99", "item:1"))
         assertNull(resolveItemDrop(rows(), "section:10", "item:1"))
     }
@@ -102,8 +93,8 @@ class ChecklistRowsTest {
     @Test
     fun sectionDropUsesHeaderOrder() {
         val headersOnly = rows(collapseAll = true)
-        assertEquals(SectionDrop(30, 0), resolveSectionDrop(headersOnly, "section:30", "section:10"))
-        assertEquals(SectionDrop(10, 2), resolveSectionDrop(headersOnly, "section:10", "section:30"))
+        assertEquals(SectionDrop("30", 0), resolveSectionDrop(headersOnly, "section:30", "section:10"))
+        assertEquals(SectionDrop("10", 2), resolveSectionDrop(headersOnly, "section:10", "section:30"))
         assertNull(resolveSectionDrop(headersOnly, "section:10", "item:1"))
     }
 }

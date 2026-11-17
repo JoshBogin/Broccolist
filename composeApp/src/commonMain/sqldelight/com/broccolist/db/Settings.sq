@@ -1,0 +1,15 @@
+-- Small key/value store for device-local flags (e.g. "this install is in
+-- guest mode").
+CREATE TABLE settings (
+    key TEXT NOT NULL PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+get:
+SELECT value FROM settings WHERE key = ?;
+
+put:
+INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?);
+
+remove:
+DELETE FROM settings WHERE key = ?;

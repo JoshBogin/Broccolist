@@ -4,35 +4,40 @@ import com.broccolist.checklist.domain.CheckList
 import com.broccolist.checklist.domain.Section
 import com.broccolist.checklist.domain.SectionItem
 
+/**
+ * The server side of list storage. Screens never call this directly — they go
+ * through [ListRepository], which writes to the device first and then here.
+ *
+ * Every method throws if the request fails; callers decide what a failure
+ * means. Rows carry client-generated ids, and the `upsert*` calls are safe to
+ * repeat.
+ */
 interface SupabaseRepository {
-    /** All personal lists owned by [userId], freshest first. */
+    /** All lists owned by [userId], each with its sections and items. */
     suspend fun getListsForUser(userId: String): List<CheckList>
 
-    /** Load a single list by id, including all sections + items. */
-    suspend fun getListById(listId: Int): CheckList?
+    /** One list with its sections and items, or null if the server has no such list. */
+    suspend fun getListById(listId: String): CheckList?
 
-    /** Insert a new list with the supplied name; returns the persisted row. */
-    suspend fun createList(name: String, userId: String): CheckList?
-
-    /** Rename an existing list and bump its `edited_at`. */
-    suspend fun renameList(listId: Int, name: String)
+    suspend fun upsertList(list: CheckList)
+    suspend fun renameList(listId: String, name: String, editedAt: String)
 
     /** Delete a list; cascading deletes wipe its sections and items. */
-    suspend fun deleteList(listId: Int)
+    suspend fun deleteList(listId: String)
 
-    suspend fun getSections(listId: Int): List<Section>
-    suspend fun getItems(sectionId: Int): List<SectionItem>
-    suspend fun addSection(section: Section): Section?
-    suspend fun removeSection(section: Section)
-    suspend fun updateSection(section: Section)
-    suspend fun addItem(item: SectionItem): SectionItem?
-    suspend fun removeItem(item: SectionItem)
+    suspend fun upsertSection(section: Section)
+    suspend fun renameSection(sectionId: String, name: String)
+    suspend fun deleteSection(sectionId: String)
+
+    suspend fun upsertItem(item: SectionItem)
+
+    /** Save an item's name and checked state. */
     suspend fun updateItem(item: SectionItem)
-    suspend fun addItemWithSection(item: SectionItem, section: Section)
+    suspend fun deleteItem(itemId: String)
 
     /** Persist an item's new place: its section and its position within it. */
-    suspend fun moveItem(itemId: Int, sectionId: Int, position: Double)
+    suspend fun moveItem(itemId: String, sectionId: String, position: Double)
 
     /** Persist a section's new position within its list. */
-    suspend fun moveSection(sectionId: Int, position: Double)
+    suspend fun moveSection(sectionId: String, position: Double)
 }

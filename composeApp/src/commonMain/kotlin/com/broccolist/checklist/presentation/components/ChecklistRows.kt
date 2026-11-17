@@ -56,30 +56,30 @@ internal fun buildChecklistRows(
     }
 }
 
-internal data class ItemDrop(val itemId: Int, val sectionId: Int, val index: Int)
+internal data class ItemDrop(val itemId: String, val sectionId: String, val index: Int)
 
-internal data class SectionDrop(val sectionId: Int, val index: Int)
+internal data class SectionDrop(val sectionId: String, val index: Int)
 
 /**
  * Works out where a dragged item lands when the row [fromKey] takes the place
  * of the row [toKey]. The item joins the section whose header ends up nearest
  * above it, at the index given by the item rows between that header and it.
  *
- * Returns null when the move isn't possible: either row is unsaved or unknown,
- * or the item would end up above the first header.
+ * Returns null when the move isn't possible: either row is unknown, or the
+ * item would end up above the first header.
  */
 internal fun resolveItemDrop(rows: List<ChecklistRow>, fromKey: Any, toKey: Any): ItemDrop? {
     val from = rows.indexOfFirst { it.key == fromKey }
     val to = rows.indexOfFirst { it.key == toKey }
     if (from == -1 || to == -1) return null
     val dragged = rows[from] as? ChecklistRow.Item ?: return null
-    val itemId = dragged.item.id ?: return null
+    val itemId = dragged.item.id
 
     val reordered = rows.toMutableList().apply { add(to, removeAt(from)) }
     val headerIndex = (to - 1 downTo 0).firstOrNull { reordered[it] is ChecklistRow.Header }
         ?: return null
     val header = reordered[headerIndex] as ChecklistRow.Header
-    val sectionId = header.section.id ?: return null
+    val sectionId = header.section.id
 
     val index = if (header.expanded) {
         (headerIndex + 1 until to).count { reordered[it] is ChecklistRow.Item }
@@ -93,12 +93,12 @@ internal fun resolveItemDrop(rows: List<ChecklistRow>, fromKey: Any, toKey: Any)
 
 /**
  * Works out where a dragged section lands when the header [fromKey] takes the
- * place of the header [toKey]. Returns null if either isn't a saved section.
+ * place of the header [toKey]. Returns null if either isn't a section header.
  */
 internal fun resolveSectionDrop(rows: List<ChecklistRow>, fromKey: Any, toKey: Any): SectionDrop? {
     val headers = rows.filterIsInstance<ChecklistRow.Header>()
     val from = headers.firstOrNull { it.key == fromKey } ?: return null
     val to = headers.indexOfFirst { it.key == toKey }
     if (to == -1) return null
-    return SectionDrop(from.section.id ?: return null, to)
+    return SectionDrop(from.section.id, to)
 }

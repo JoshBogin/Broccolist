@@ -1,0 +1,54 @@
+-- Local mirror of the server's `lists` table. `user_id` is the owning
+-- account's id, or 'guest' for lists made without an account.
+--
+-- `updated_at` / `deleted_at` are reserved for the delta sync that follows
+-- (server-maintained change stamp and soft-delete marker); nothing reads or
+-- writes them yet.
+CREATE TABLE lists (
+    id TEXT NOT NULL PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    edited_at TEXT NOT NULL,
+    updated_at TEXT,
+    deleted_at TEXT
+);
+
+CREATE INDEX lists_user_id_idx ON lists (user_id);
+
+selectByOwner:
+SELECT * FROM lists WHERE user_id = ? ORDER BY created_at, id;
+
+selectById:
+SELECT * FROM lists WHERE id = ?;
+
+upsert:
+INSERT OR REPLACE INTO lists (id, user_id, name, created_at, edited_at)
+VALUES (?, ?, ?, ?, ?);
+
+rename:
+UPDATE lists SET name = ?, edited_at = ? WHERE id = ?;
+
+touch:
+UPDATE lists SET edited_at = ? WHERE id = ?;
+
+touchBySection:
+UPDATE lists SET edited_at = ?
+WHERE id = (SELECT list_id FROM sections WHERE sections.id = ?);
+
+touchByItem:
+UPDATE lists SET edited_at = ?
+WHERE id = (
+    SELECT sections.list_id FROM sections
+    JOIN items ON items.section_id = sections.id
+    WHERE items.id = ?
+);
+
+deleteById:
+DELETE FROM lists WHERE id = ?;
+
+deleteByOwner:
+DELETE FROM lists WHERE user_id = ?;
+
+deleteExceptOwners:
+DELETE FROM lists WHERE user_id NOT IN ?;
