@@ -1,0 +1,11 @@
+-- Version 2: the outbox of changes waiting to reach the server.
+CREATE TABLE outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    owner_id TEXT NOT NULL,
+    table_name TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    columns TEXT NOT NULL
+);
+
+CREATE INDEX outbox_owner_idx ON outbox (owner_id, seq);

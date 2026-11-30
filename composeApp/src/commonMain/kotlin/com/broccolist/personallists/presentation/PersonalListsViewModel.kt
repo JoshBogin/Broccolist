@@ -53,13 +53,13 @@ class PersonalListsViewModel(
 
     /**
      * Point the screen at the supplied session (null for a guest) and, for a
-     * signed-in user, pull the server's latest into the local store.
+     * signed-in user, ask for a sync with the server.
      */
     fun refresh(userSession: UserSession?) {
         val id = userSession?.user?.id?.takeIf { it.isNotBlank() }
         userId.value = id
         if (id == null) return
-        viewModelScope.launch { listRepository.refreshLists(id) }
+        listRepository.requestSync()
     }
 
     fun createList(name: String) {

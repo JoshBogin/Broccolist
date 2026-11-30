@@ -13,3 +13,6 @@ INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?);
 
 remove:
 DELETE FROM settings WHERE key = ?;
+
+removeLikeExcept:
+DELETE FROM settings WHERE key LIKE ? AND key NOT IN ?;

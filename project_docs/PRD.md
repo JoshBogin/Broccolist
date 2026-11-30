@@ -1,7 +1,7 @@
 # Broccolist — Product Requirements Document
 
-**Status:** Phases 0–2 complete; Phase 3 (offline-first) in progress — slice 1 implemented.
-**Last updated:** 2026-11-16
+**Status:** Phases 0–2 complete; Phase 3 (offline-first) implemented, pending migrations and on-device testing.
+**Last updated:** 2026-11-25
 **Owner:** Josh Bogin
 
 ## Phase 3 progress
@@ -15,11 +15,25 @@ Phase 3 is being built in three slices on `feature/phase-3/offline-first`.
 - **Guest data persists.** The in-memory `GuestListStore` is gone; guest lists are ordinary local rows owned by the sentinel `"guest"`, and the guest-mode flag is stored too, so a guest who restarts the app lands back in their lists. Leaving guest mode keeps the lists. This settles the "guest identifier" open question in favour of the fixed sentinel.
 - **Sign-out wipes account data from the device** (guest rows are kept), settling the "guest data on sign-out" open question.
 
-**Slice 1 limitations:** a signed-in change that fails to reach Supabase is not retried, and the next successful refresh overwrites it. Refresh is a full overwrite of the local copy from the server, not a delta.
+**Slice 2 — sync (implemented):**
 
-**Slice 2 — sync (not started):** outbox with retry/backoff, server-maintained `updated_at` / `deleted_at` with soft deletes, delta pull with per-list cursors, rollback of failed position writes.
+- **Outbox.** Every change to an account's list is recorded in a local `outbox` table in the same transaction as the change, and sent to Supabase oldest-first. Entries survive being offline or the app being killed; a failed sync retries with backoff (2s doubling to 5 min) and whenever something asks for a sync.
+- **Server columns.** `updated_at` (trigger-maintained) and `deleted_at` on `lists` / `sections` / `items`; a change to a section or item also bumps its list's `edited_at`. Migration: `project_docs/migrations/003_sync_columns.sql`.
+- **Soft deletes.** The app sets `deleted_at` instead of deleting, so other devices learn of it. Purging old soft-deleted rows is manual SQL for now (in the migration file, with an optional `pg_cron` schedule).
+- **Delta pull.** After pushing, the app fetches rows with `updated_at` after its cursor and applies them, last-write-wins per row; a local row with an unsent change is never overwritten. Runs on screen entry, after every change, on sign-in and on app foreground.
+- **Rollback.** A change the server refuses outright is dropped and the next pull is a complete one, which restores the server's version on the device. This covers the "position write fails" case deferred from Phase 2.
 
-**Slice 3 — guest → account migration (not started):** on sign-in, re-tag the guest's local rows to the account and upload them.
+**Deviations from §4.9:** the cursor is **per account**, not per list — row-level security already scopes the pull to the user's rows, and one pull covers the dashboard. Shared lists (Phase 4) will need a per-list cursor for lists a user is added to after their rows were last written. `items.list_id` was therefore not added yet. There is no dedicated `ListSyncCoordinator` class; `ListRepository` plays that role.
+
+**Slice 2 limitations:** signing out discards changes that hadn't been sent. There is no "waiting to sync" indicator. No connectivity listener — reconnection is picked up by the retry timer or the next foreground.
+
+**Slice 3 — guest → account migration (implemented):**
+
+- On sign-in (or sign-up), every guest list on the device is moved into the account: re-owned in place — same ids, order and checked state — and queued for upload, lists before sections before items. Nothing is asked; this was the decided behaviour.
+- The upload goes through the outbox, so a guest who signs in offline keeps everything and it goes up when the connection returns. The moved rows can't be wiped by the account's first full pull, because they still have unsent changes.
+- Runs on every sign-in and is a no-op without guest lists. It adopts whatever guest lists are on the device, including ones left by an earlier guest session; lists with the same name as one already in the account are kept side by side, not merged.
+
+**Phase 3 status: implemented.** All three slices are on `feature/phase-3/offline-first`. Server migrations `002_uuid_ids.sql` and `003_sync_columns.sql` must be applied before the build is used signed in.
 
 ## Phase 1 progress (this session)
 

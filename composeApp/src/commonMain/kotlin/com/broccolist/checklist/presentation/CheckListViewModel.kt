@@ -48,7 +48,7 @@ class CheckListViewModel(
 
     /**
      * Show list [listId]: follow the local copy and, for a signed-in user,
-     * pull the server's latest into it. Called on screen entry from
+     * ask for a sync with the server. Called on screen entry from
      * [CheckListScreenRoute].
      */
     fun loadList(listId: String) {
@@ -61,9 +61,8 @@ class CheckListViewModel(
                 }
             }
         }
-        if (!isGuest) {
-            viewModelScope.launch { listRepository.refreshList(listId) }
-        }
+        // Picks up changes made on other devices; a no-op for guests.
+        listRepository.requestSync()
     }
 
     /** Adds a section to the end of the list (a no-op if it's already there). */

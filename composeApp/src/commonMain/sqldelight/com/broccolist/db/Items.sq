@@ -62,3 +62,9 @@ DELETE FROM items WHERE section_id IN (
     JOIN lists ON lists.id = sections.list_id
     WHERE lists.user_id NOT IN ?
 );
+
+idsByOwner:
+SELECT items.id FROM items
+JOIN sections ON sections.id = items.section_id
+JOIN lists ON lists.id = sections.list_id
+WHERE lists.user_id = ?;

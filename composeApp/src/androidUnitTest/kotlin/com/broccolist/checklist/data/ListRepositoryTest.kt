@@ -5,87 +5,95 @@ import com.broccolist.checklist.domain.GUEST_OWNER_ID
 import com.broccolist.checklist.domain.GrocerySection
 import com.broccolist.checklist.domain.Section
 import com.broccolist.checklist.domain.SectionItem
-import com.broccolist.core.data.GuestModeRepository
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.Instant
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration.Companion.seconds
 
 class ListRepositoryTest {
-    private class FakeGuestMode(guest: Boolean) : GuestModeRepository {
-        override val isGuest = MutableStateFlow(guest)
-        override fun enterGuestMode() { isGuest.value = true }
-        override fun exitGuestMode() { isGuest.value = false }
-    }
+    /**
+     * Stands in for Supabase: stores rows as the columns it was sent, stamps
+     * `updated_at` from its own clock on every write, and answers delta pulls.
+     */
+    private class FakeServer : SupabaseRepository {
+        private val json = Json { ignoreUnknownKeys = true }
+        private val rows = SyncTable.entries.associateWith { mutableMapOf<String, JsonObject>() }
+        private var clock = Instant.parse("2026-01-01T00:00:00Z")
 
-    /** Records what was sent; serves [lists] back on fetch. */
-    private class FakeRemote : SupabaseRepository {
-        val calls = mutableListOf<String>()
-        val lists = mutableMapOf<String, CheckList>()
+        val pushed = mutableListOf<String>()
         var offline = false
+        var rejectNextPush = false
+        var pulls = 0
 
-        /** When set, the next fetch waits here after reading [lists]. */
-        var holdFetch: CompletableDeferred<Unit>? = null
+        fun names(table: SyncTable): List<String> = rows.getValue(table).values
+            .filter { it["deleted_at"] == null }
+            .map { (it.getValue("name") as JsonPrimitive).content }
 
-        private fun record(call: String) {
+        override suspend fun push(change: PendingChange) {
             if (offline) error("offline")
-            calls += call
+            if (rejectNextPush) {
+                rejectNextPush = false
+                throw RejectedChangeException("refused")
+            }
+            pushed += "${change.table.tableName} ${change.kind.key}"
+            val table = rows.getValue(change.table)
+            val existing = table[change.rowId]
+            if (existing == null && change.kind == ChangeKind.UPDATE) return
+            // A minute per write: well clear of the overlap pulls re-read.
+            clock += 1.minutes
+            table[change.rowId] = JsonObject(
+                existing.orEmpty() + change.columns + ("updated_at" to JsonPrimitive(clock.toString())),
+            )
         }
 
-        override suspend fun getListsForUser(userId: String): List<CheckList> {
+        override suspend fun pullChanges(since: String?): RemoteChanges {
             if (offline) error("offline")
-            val snapshot = lists.values.filter { it.userId == userId }
-            holdFetch?.also { holdFetch = null }?.await()
-            return snapshot
+            pulls++
+            val after = since?.let(Instant::parse)
+            fun changed(table: SyncTable) = rows.getValue(table).values.filter { row ->
+                after == null || Instant.parse((row.getValue("updated_at") as JsonPrimitive).content) > after
+            }
+            return RemoteChanges(
+                lists = changed(SyncTable.LISTS).map { json.decodeFromJsonElement(it) },
+                sections = changed(SyncTable.SECTIONS).map { json.decodeFromJsonElement(it) },
+                items = changed(SyncTable.ITEMS).map { json.decodeFromJsonElement(it) },
+            )
         }
-
-        override suspend fun getListById(listId: String): CheckList? {
-            if (offline) error("offline")
-            return lists[listId]
-        }
-
-        override suspend fun upsertList(list: CheckList) {
-            record("upsertList:${list.name}")
-            lists[list.id] = list
-        }
-        override suspend fun renameList(listId: String, name: String, editedAt: String) = record("renameList:$name")
-        override suspend fun deleteList(listId: String) = record("deleteList")
-        override suspend fun upsertSection(section: Section) = record("upsertSection:${section.section.displayName}")
-        override suspend fun renameSection(sectionId: String, name: String) = record("renameSection:$name")
-        override suspend fun deleteSection(sectionId: String) = record("deleteSection")
-        override suspend fun upsertItem(item: SectionItem) = record("upsertItem:${item.name}")
-        override suspend fun updateItem(item: SectionItem) = record("updateItem:${item.name}")
-        override suspend fun deleteItem(itemId: String) = record("deleteItem")
-        override suspend fun moveItem(itemId: String, sectionId: String, position: Double) = record("moveItem")
-        override suspend fun moveSection(sectionId: String, position: Double) = record("moveSection")
     }
 
-    private class Fixture(scope: TestScope, guest: Boolean) {
-        val remote = FakeRemote()
-        val guestMode = FakeGuestMode(guest)
-        val repository = ListRepository(
-            local = testLocalRepository(testDriver(), StandardTestDispatcher(scope.testScheduler)),
-            remote = remote,
-            guestMode = guestMode,
-            scope = scope.backgroundScope,
-        )
+    /** One install of the app, talking to [server]. */
+    private class Device(scope: TestScope, server: FakeServer) {
+        val local = testLocalRepository(testDriver(), StandardTestDispatcher(scope.testScheduler))
+        val repository = ListRepository(local = local, remote = server, scope = scope.backgroundScope)
+
+        suspend fun listNames(ownerId: String = USER) = repository.observeLists(ownerId).first().map { it.name }
+        suspend fun itemsOf(listId: String) =
+            repository.getList(listId)?.sections.orEmpty().flatMap { it.items.orEmpty() }
     }
 
     /**
-     * Lets queued sends finish. They run in the background scope, which
-     * `advanceUntilIdle` alone doesn't wait for.
+     * Lets a requested sync run to completion. It runs in the background
+     * scope, which `advanceUntilIdle` alone doesn't wait for.
      */
     private fun TestScope.settle() {
-        advanceUntilIdle()
-        runCurrent()
+        repeat(3) {
+            advanceUntilIdle()
+            runCurrent()
+        }
     }
 
     private fun section(list: CheckList, name: String) =
@@ -95,93 +103,217 @@ class ListRepositoryTest {
 
     @Test
     fun guestChangesStayOnTheDevice() = runTest {
-        val fixture = Fixture(this, guest = true)
-        val list = fixture.repository.createList("Weekly", GUEST_OWNER_ID)
-        fixture.repository.addItem(section(list, "Produce"), item("Apples"))
+        val server = FakeServer()
+        val device = Device(this, server)
+        val list = device.repository.createList("Weekly", GUEST_OWNER_ID)
+        device.repository.addItem(section(list, "Produce"), item("Apples"))
         settle()
 
-        assertEquals(emptyList(), fixture.remote.calls)
-        assertEquals(listOf("Weekly"), fixture.repository.observeLists(GUEST_OWNER_ID).first().map { it.name })
+        assertEquals(emptyList(), server.pushed)
+        assertEquals(0, server.pulls)
+        assertEquals(listOf("Weekly"), device.listNames(GUEST_OWNER_ID))
     }
 
     @Test
     fun accountChangesAreSentInTheOrderTheyWereMade() = runTest {
-        val fixture = Fixture(this, guest = false)
-        val list = fixture.repository.createList("Weekly", "user-1")
+        val server = FakeServer()
+        val device = Device(this, server)
+        device.repository.onSignedIn(USER)
+        val list = device.repository.createList("Weekly", USER)
         val produce = section(list, "Produce")
-        fixture.repository.addItem(produce, item("Apples"))
-        fixture.repository.addItem(produce, item("Apples")) // duplicate: nothing to send
-        fixture.repository.renameList(list.id, "Weekend")
+        device.repository.addItem(produce, item("Apples"))
+        device.repository.addItem(produce, item("Apples")) // duplicate: nothing to send
+        device.repository.renameList(list.id, "Weekend")
         settle()
 
-        assertEquals(
-            listOf("upsertList:Weekly", "upsertSection:Produce", "upsertItem:Apples", "renameList:Weekend"),
-            fixture.remote.calls,
-        )
+        assertEquals(listOf("lists upsert", "sections upsert", "items upsert", "lists update"), server.pushed)
+        assertEquals(listOf("Weekend"), server.names(SyncTable.LISTS))
+        assertEquals(0, device.local.pendingChangeCount(USER))
     }
 
     @Test
-    fun aChangeThatCannotBeSentIsStillSavedLocally() = runTest {
-        val fixture = Fixture(this, guest = false)
-        fixture.remote.offline = true
-        val list = fixture.repository.createList("Weekly", "user-1")
+    fun changesMadeOfflineAreKeptAndSentOnceTheServerIsReachable() = runTest {
+        val server = FakeServer()
+        val device = Device(this, server)
+        device.repository.onSignedIn(USER)
         settle()
 
-        // The refresh fails too, and must leave the local copy alone.
-        fixture.repository.refreshLists("user-1")
-        assertEquals(listOf(list), fixture.repository.observeLists("user-1").first())
+        server.offline = true
+        val list = device.repository.createList("Made offline", USER)
+        device.repository.addItem(section(list, "Produce"), item("Apples"))
+        settle()
+        assertEquals(emptyList(), server.pushed)
+        assertEquals(3, device.local.pendingChangeCount(USER))
+        assertEquals(listOf("Made offline"), device.listNames())
+
+        // Back online; nothing asks for a sync — the retry timer does it.
+        server.offline = false
+        advanceTimeBy(5.seconds)
+        settle()
+
+        assertEquals(listOf("lists upsert", "sections upsert", "items upsert"), server.pushed)
+        assertEquals(0, device.local.pendingChangeCount(USER))
+        assertEquals(listOf("Made offline"), device.listNames())
     }
 
     @Test
-    fun refreshMirrorsTheServer() = runTest {
-        val fixture = Fixture(this, guest = false)
-        val local = fixture.repository.createList("Weekly", "user-1")
+    fun twoDevicesOnOneAccountConverge() = runTest {
+        val server = FakeServer()
+        val phone = Device(this, server).also { it.repository.onSignedIn(USER) }
+        val tablet = Device(this, server).also { it.repository.onSignedIn(USER) }
+
+        // Phone makes a list; the tablet picks it up.
+        val list = phone.repository.createList("Weekly", USER)
+        phone.repository.addItem(section(list, "Produce"), item("Apples"))
+        phone.repository.addItem(section(list, "Produce"), item("Pears"))
         settle()
-        val elsewhere = CheckList(name = "Made on another device", sections = emptyList(), userId = "user-1")
-        fixture.remote.lists[elsewhere.id] = elsewhere
-        fixture.remote.lists.remove(local.id)
+        tablet.repository.requestSync()
+        settle()
+        assertEquals(listOf("Apples", "Pears"), tablet.itemsOf(list.id).map { it.name })
 
-        fixture.repository.refreshLists("user-1")
+        // Tablet checks one off and renames the list; the phone picks that up.
+        val apples = tablet.itemsOf(list.id).first()
+        tablet.repository.updateItem(apples.copy(isChecked = true))
+        tablet.repository.renameList(list.id, "Weekend")
+        settle()
+        phone.repository.requestSync()
+        settle()
+        assertEquals(listOf(true, false), phone.itemsOf(list.id).map { it.isChecked })
+        assertEquals(listOf("Weekend"), phone.listNames())
 
-        assertEquals(
-            listOf("Made on another device"),
-            fixture.repository.observeLists("user-1").first().map { it.name },
-        )
+        // Phone deletes an item, then the whole list.
+        phone.repository.removeItem(apples.id)
+        settle()
+        tablet.repository.requestSync()
+        settle()
+        assertEquals(listOf("Pears"), tablet.itemsOf(list.id).map { it.name })
+
+        phone.repository.deleteList(list.id)
+        settle()
+        tablet.repository.requestSync()
+        settle()
+        assertNull(tablet.repository.getList(list.id))
     }
 
     @Test
-    fun refreshDoesNotUndoAChangeMadeWhileItWasFetching() = runTest {
-        val fixture = Fixture(this, guest = false)
-        val first = fixture.repository.createList("First", "user-1")
+    fun aNewInstallDoesNotResurrectDeletedRows() = runTest {
+        val server = FakeServer()
+        val phone = Device(this, server).also { it.repository.onSignedIn(USER) }
+        val list = phone.repository.createList("Weekly", USER)
+        val produce = section(list, "Produce")
+        phone.repository.addItem(produce, item("Apples"))
+        phone.repository.addItem(section(list, "Dairy"), item("Milk"))
+        settle()
+        phone.repository.removeSection(produce.id)
+        phone.repository.createList("Gone", USER).also { phone.repository.deleteList(it.id) }
         settle()
 
-        // The fetch reads the server (one list), then stalls...
-        val gate = CompletableDeferred<Unit>()
-        fixture.remote.holdFetch = gate
-        val refresh = launch { fixture.repository.refreshLists("user-1") }
+        val fresh = Device(this, server).also { it.repository.onSignedIn(USER) }
         settle()
-        // ...while a second list is created and sent...
-        val second = fixture.repository.createList("Second", "user-1")
-        settle()
-        // ...and only then does the stale answer come back.
-        gate.complete(Unit)
-        refresh.join()
 
-        val lists = fixture.repository.observeLists("user-1").first()
-        assertEquals(setOf(first.id, second.id), lists.map { it.id }.toSet())
+        assertEquals(listOf("Weekly"), fresh.listNames())
+        assertEquals(listOf("Milk"), fresh.itemsOf(list.id).map { it.name })
     }
 
     @Test
-    fun signingOutRemovesAccountListsButNotGuestLists() = runTest {
-        val fixture = Fixture(this, guest = true)
-        val guestList = fixture.repository.createList("Guest list", GUEST_OWNER_ID)
-        fixture.guestMode.exitGuestMode()
-        val accountList = fixture.repository.createList("Account list", "user-1")
+    fun aChangeTheServerRefusesIsUndoneAndDoesNotBlockTheQueue() = runTest {
+        val server = FakeServer()
+        val device = Device(this, server)
+        device.repository.onSignedIn(USER)
+        val kept = device.repository.createList("Kept", USER)
         settle()
 
-        fixture.repository.clearAccountData()
+        server.rejectNextPush = true
+        device.repository.renameList(kept.id, "Refused name")
+        device.repository.createList("Sent after the refusal", USER)
+        settle()
 
-        assertEquals(null, fixture.repository.getList(accountList.id))
-        assertNotNull(fixture.repository.getList(guestList.id))
+        assertEquals(setOf("Kept", "Sent after the refusal"), device.listNames().toSet())
+        assertEquals(setOf("Kept", "Sent after the refusal"), server.names(SyncTable.LISTS).toSet())
+        assertEquals(0, device.local.pendingChangeCount(USER))
+    }
+
+    @Test
+    fun signingOutRemovesAccountListsAndUnsentChangesButNotGuestLists() = runTest {
+        val server = FakeServer()
+        val device = Device(this, server)
+        device.repository.onSignedIn(USER)
+        settle()
+        // Made after sign-in, so sign-in's adoption of guest lists doesn't
+        // take it into the account.
+        val guestList = device.repository.createList("Guest list", GUEST_OWNER_ID)
+        server.offline = true
+        val accountList = device.repository.createList("Account list", USER)
+        settle()
+
+        device.repository.onSignedOut()
+        server.offline = false
+        advanceTimeBy(10.minutes)
+        settle()
+
+        assertNull(device.repository.getList(accountList.id))
+        assertNotNull(device.repository.getList(guestList.id))
+        assertEquals(0, device.local.pendingChangeCount(USER))
+        assertEquals(emptyList(), server.pushed)
+    }
+
+    @Test
+    fun signingInUploadsListsMadeAsAGuestAlongsideTheAccountsOwn() = runTest {
+        val server = FakeServer()
+        // The account already has a list, made on another device.
+        val otherDevice = Device(this, server).also { it.repository.onSignedIn(USER) }
+        otherDevice.repository.createList("Made on the tablet", USER)
+        settle()
+
+        // On this device, someone uses the app as a guest, offline.
+        val phone = Device(this, server)
+        val guestList = phone.repository.createList("Made as a guest", GUEST_OWNER_ID)
+        val produce = section(guestList, "Produce")
+        phone.repository.addItem(produce, item("Apples"))
+        val apples = phone.itemsOf(guestList.id).single()
+        phone.repository.updateItem(apples.copy(isChecked = true))
+        settle()
+        assertEquals(emptyList(), server.pushed.filter { "Made as a guest" in it })
+
+        // Then signs in.
+        phone.repository.onSignedIn(USER)
+        settle()
+
+        assertEquals(emptyList(), phone.listNames(GUEST_OWNER_ID))
+        assertEquals(setOf("Made on the tablet", "Made as a guest"), phone.listNames().toSet())
+        assertEquals(setOf("Made on the tablet", "Made as a guest"), server.names(SyncTable.LISTS).toSet())
+        assertEquals(0, phone.local.pendingChangeCount(USER))
+
+        // And the other device sees it, item and checked state included.
+        otherDevice.repository.requestSync()
+        settle()
+        assertEquals(listOf("Apples" to true), otherDevice.itemsOf(guestList.id).map { it.name to it.isChecked })
+    }
+
+    @Test
+    fun guestListsMadeOfflineAreUploadedOnceTheServerIsReachable() = runTest {
+        val server = FakeServer()
+        val phone = Device(this, server)
+        val guestList = phone.repository.createList("Made as a guest", GUEST_OWNER_ID)
+        phone.repository.addItem(section(guestList, "Produce"), item("Apples"))
+
+        server.offline = true
+        phone.repository.onSignedIn(USER)
+        settle()
+        // Already the account's on the device, waiting to go up.
+        assertEquals(listOf("Made as a guest"), phone.listNames())
+        assertEquals(3, phone.local.pendingChangeCount(USER))
+
+        server.offline = false
+        advanceTimeBy(5.seconds)
+        settle()
+
+        assertEquals(listOf("Made as a guest"), server.names(SyncTable.LISTS))
+        assertEquals(0, phone.local.pendingChangeCount(USER))
+        assertEquals(listOf("Apples"), phone.itemsOf(guestList.id).map { it.name })
+    }
+
+    private companion object {
+        const val USER = "user-1"
     }
 }

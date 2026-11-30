@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
-import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DashboardViewModel(
@@ -58,7 +57,7 @@ class DashboardViewModel(
 
     /**
      * Point the dashboard at the supplied session (null for a guest) and, for
-     * a signed-in user, pull the server's latest into the local store. Call
+     * a signed-in user, ask for a sync with the server. Call
      * on screen entry. The lists themselves always come from the local store,
      * so they show straight away and without a connection.
      */
@@ -68,7 +67,7 @@ class DashboardViewModel(
         val id = userSession?.user?.id?.takeIf { it.isNotBlank() }
         userId.value = id
         if (id == null) return
-        viewModelScope.launch { listRepository.refreshLists(id) }
+        listRepository.requestSync()
     }
 
     private companion object {

@@ -11,4 +11,10 @@ data class SectionEntity(
     @SerialName("list_id")
     val listId: String,
     val position: Double? = null,
+    /** Set by the server on every write; what delta sync orders by. */
+    @SerialName("updated_at")
+    val updatedAt: String? = null,
+    /** Non-null once the row has been deleted (soft delete). */
+    @SerialName("deleted_at")
+    val deletedAt: String? = null,
 )

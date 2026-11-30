@@ -24,22 +24,22 @@ class AppViewModel(
         sessionLoader.start()
 
         // If a guest later signs in (email/password, Google, or via email
-        // verification deep link), drop the guest flag so list changes start
-        // going to Supabase. The guest's own lists stay on the device,
-        // untouched; moving them into the account is a later step.
+        // verification deep link), drop the guest flag; `onSignedIn` then
+        // moves the guest's lists into the account and uploads them.
         //
-        // The same stream keeps the device's copy of account data honest:
-        // signing out removes it, and signing in removes anything a previous
-        // account left behind.
+        // The same stream tells the list store whose data to sync: signing
+        // in starts syncing for that account (and removes anything a
+        // previous account left behind); signing out stops it and removes
+        // the account's data from the device.
         viewModelScope.launch {
             authApi.sessionStatus().collect { status ->
                 when (status) {
                     is SessionStatus.Authenticated -> {
                         if (guestModeRepository.isGuest.value) guestModeRepository.exitGuestMode()
-                        status.session.user?.id?.let { listRepository.clearOtherAccounts(it) }
+                        status.session.user?.id?.let { listRepository.onSignedIn(it) }
                     }
                     is SessionStatus.NotAuthenticated ->
-                        if (status.isSignOut) listRepository.clearAccountData()
+                        if (status.isSignOut) listRepository.onSignedOut()
                     else -> Unit
                 }
             }
@@ -75,6 +75,14 @@ class AppViewModel(
         started = SharingStarted.Eagerly,
         initialValue = AppAuthState.Initializing,
     )
+
+    /**
+     * The app came to the foreground: catch up on anything that changed on
+     * the server (or is still waiting to be sent) while it was away.
+     */
+    fun onAppForeground() {
+        listRepository.requestSync()
+    }
 
     /** Called from the sign-out path to drop guest state alongside Supabase. */
     fun exitGuestMode() {

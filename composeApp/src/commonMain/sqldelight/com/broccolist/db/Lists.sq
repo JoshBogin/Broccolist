@@ -1,9 +1,9 @@
 -- Local mirror of the server's `lists` table. `user_id` is the owning
 -- account's id, or 'guest' for lists made without an account.
 --
--- `updated_at` / `deleted_at` are reserved for the delta sync that follows
--- (server-maintained change stamp and soft-delete marker); nothing reads or
--- writes them yet.
+-- `updated_at` / `deleted_at` are unused. (The server's copies drive delta
+-- sync; on the device a deleted row is simply removed, and the delete travels
+-- in the outbox.)
 CREATE TABLE lists (
     id TEXT NOT NULL PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -52,3 +52,23 @@ DELETE FROM lists WHERE user_id = ?;
 
 deleteExceptOwners:
 DELETE FROM lists WHERE user_id NOT IN ?;
+
+ownerOf:
+SELECT user_id FROM lists WHERE id = ?;
+
+ownerOfSection:
+SELECT lists.user_id FROM lists
+JOIN sections ON sections.list_id = lists.id
+WHERE sections.id = ?;
+
+ownerOfItem:
+SELECT lists.user_id FROM lists
+JOIN sections ON sections.list_id = lists.id
+JOIN items ON items.section_id = sections.id
+WHERE items.id = ?;
+
+idsByOwner:
+SELECT id FROM lists WHERE user_id = ?;
+
+reassignOwner:
+UPDATE lists SET user_id = ? WHERE user_id = ?;

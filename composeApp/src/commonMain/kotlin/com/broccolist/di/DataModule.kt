@@ -28,8 +28,8 @@ val dataModule = module {
         ListRepository(
             local = get(),
             remote = get(),
-            guestMode = get(),
-            // App-lifetime: a change keeps uploading after its screen closes.
+            // App-lifetime: syncing carries on after the screen that made a
+            // change has closed.
             scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
         )
     }

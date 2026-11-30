@@ -8,6 +8,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.navigation
@@ -36,6 +38,9 @@ fun App(
     viewModel: AppViewModel = koinViewModel()
 ) {
     val authState by viewModel.authState.collectAsState()
+
+    // Coming back to the app is the cue to catch up with the server.
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { viewModel.onAppForeground() }
 
     BroccolistTheme(
         darkTheme = isSystemInDarkTheme()

@@ -51,3 +51,8 @@ DELETE FROM sections WHERE list_id IN (SELECT id FROM lists WHERE user_id = ?);
 
 deleteExceptOwners:
 DELETE FROM sections WHERE list_id IN (SELECT id FROM lists WHERE user_id NOT IN ?);
+
+idsByOwner:
+SELECT sections.id FROM sections
+JOIN lists ON lists.id = sections.list_id
+WHERE lists.user_id = ?;

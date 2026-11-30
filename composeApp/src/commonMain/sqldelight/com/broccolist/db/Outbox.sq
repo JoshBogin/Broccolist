@@ -1,0 +1,39 @@
+-- Changes made on this device that the server hasn't confirmed yet, oldest
+-- first. A row is written in the same transaction as the change it
+-- describes and removed once the server accepts it, so a change survives
+-- being offline, a failed request, or the app being killed.
+--
+-- Guest changes are never queued.
+CREATE TABLE outbox (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- The account the change belongs to.
+    owner_id TEXT NOT NULL,
+    -- Server table: 'lists', 'sections' or 'items'.
+    table_name TEXT NOT NULL,
+    row_id TEXT NOT NULL,
+    -- 'upsert' sends a whole new row; 'update' sends only the columns that changed.
+    kind TEXT NOT NULL,
+    -- JSON object of column -> value, exactly as sent to the server.
+    columns TEXT NOT NULL
+);
+
+CREATE INDEX outbox_owner_idx ON outbox (owner_id, seq);
+
+enqueue:
+INSERT INTO outbox (owner_id, table_name, row_id, kind, columns)
+VALUES (?, ?, ?, ?, ?);
+
+next:
+SELECT * FROM outbox WHERE owner_id = ? ORDER BY seq LIMIT 1;
+
+pendingRowIds:
+SELECT DISTINCT row_id FROM outbox WHERE owner_id = ?;
+
+countForOwner:
+SELECT COUNT(*) FROM outbox WHERE owner_id = ?;
+
+remove:
+DELETE FROM outbox WHERE seq = ?;
+
+deleteExceptOwners:
+DELETE FROM outbox WHERE owner_id NOT IN ?;

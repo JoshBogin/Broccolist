@@ -69,12 +69,12 @@ ViewModels extend `androidx.lifecycle.ViewModel` and use `MutableStateFlow` + `v
 
 - **Auth**: Email/password (with verification + reset deep link), Google (native on Android via Credential Manager + `credentials-play-services-auth`; iOS uses Supabase's OAuth web fallback), guest mode (local-only, persisted on the device, gates shared features). Apple is hidden in UI until a developer account is available. Flow type is platform-specific: `FlowType.PKCE` on Android, `FlowType.IMPLICIT` on iOS (supabase-kt 3.0.3 limitation — external Safari can kill the app and lose the PKCE verifier; tokens-in-fragment is robust to that). Deep link scheme: `io.supabase.broccolist://login-callback`.
 - **Client key**: a **publishable key** (`sb_publishable_...`). RLS is enforced — every table (`lists`, `sections`, `items`) has policies scoped to `auth.uid() = user_id` via the parent traversal. Never embed a `service_role` key.
-- **Database**: Postgrest for CRUD on `lists`, `sections`, and `items` tables. Primary keys are **client-generated UUIDs** (`newId()` in `checklist/domain/Ids.kt`), so a row has its final id before it reaches the server and inserts are idempotent `upsert`s. `sections` and `items` are ordered by a fractional `position` column (see Drag-and-drop ordering). Entities are `@Serializable` and decoded automatically. Screens never call Postgrest directly; see Local-first data flow.
+- **Database**: Postgrest for CRUD on `lists`, `sections`, and `items` tables. Primary keys are **client-generated UUIDs** (`newId()` in `checklist/domain/Ids.kt`), so a row has its final id before it reaches the server and inserts are idempotent `upsert`s. Each table also has a trigger-maintained `updated_at` and a `deleted_at` soft-delete marker for delta sync. `sections` and `items` are ordered by a fractional `position` column (see Drag-and-drop ordering). Entities are `@Serializable` and decoded automatically. Screens never call Postgrest directly; see Local-first data flow.
 - **Realtime**: Installed but not yet fully wired up.
 
 ### Auth State
 
-`AppViewModel` exposes a combined `AppAuthState` (`Initializing | NotAuthenticated | Authenticated(session) | Guest | RefreshFailure`) that fuses Supabase's `SessionStatus` with `GuestModeRepository.isGuest`. `AuthenticatedContent` consumes this and emits a nullable `UserSession?` to its content lambda — `null` means guest. `AppViewModel.init` also auto-clears guest mode when a real session arrives, so downstream code never sees the "guest + authenticated" combination. The same collector removes account data from the device on sign-out (`ListRepository.clearAccountData()`) and another account's leftovers on sign-in.
+`AppViewModel` exposes a combined `AppAuthState` (`Initializing | NotAuthenticated | Authenticated(session) | Guest | RefreshFailure`) that fuses Supabase's `SessionStatus` with `GuestModeRepository.isGuest`. `AuthenticatedContent` consumes this and emits a nullable `UserSession?` to its content lambda — `null` means guest. `AppViewModel.init` also auto-clears guest mode when a real session arrives, so downstream code never sees the "guest + authenticated" combination. The same collector calls `ListRepository.onSignedIn(userId)` / `onSignedOut()`, which start/stop sync, move guest lists into the account, and remove account data from the device on sign-out.
 
 ### iOS Entry Point
 
@@ -108,19 +108,34 @@ com.broccolist/
 └── di/              # Koin modules and platform bindings
 ```
 
-### Local-first data flow (Phase 3, slice 1)
+### Local-first data flow and sync (Phase 3)
 
 The UI reads lists from an on-device SQLite database (SQLDelight; schema in `composeApp/src/commonMain/sqldelight/com/broccolist/db/`, generated as `com.broccolist.db.BroccolistDatabase`). Three classes in `checklist/data/`:
 
-- **`LocalListRepository`** — the SQLDelight store. `observeLists(ownerId)` / `observeList(listId)` re-read a consistent snapshot whenever any of the three tables changes. Children are deleted by explicit queries, not foreign keys. Every section/item change bumps the list's `edited_at` (what "Jump back in" sorts by). New rows get their position from the database (`max + 1`), not from UI state.
-- **`SupabaseRepository`** — remote only: fetch a user's lists / one list, and push individual changes. Methods throw on failure.
-- **`ListRepository`** — what ViewModels use. A change is written locally first, then (signed-in only) queued to Supabase; one consumer sends the queue in order. `refreshLists(userId)` / `refreshList(listId)` overwrite the local copy with the server's, and are skipped/retried if a local change happened while fetching, so a refresh can't undo a change still on its way up.
+- **`LocalListRepository`** — the SQLDelight store. `observeLists(ownerId)` / `observeList(listId)` re-read a consistent snapshot whenever any of the three tables changes. Children are deleted by explicit queries, not foreign keys. Every section/item change bumps the list's `edited_at` (what "Jump back in" sorts by). New rows get their position from the database (`max + 1`), not from UI state. **Every change to an account's list also inserts an `outbox` row in the same transaction** — the table, row id, `upsert`/`update`, and a JSON object of exactly the columns to send.
+- **`SupabaseRepository`** — remote only: `push(PendingChange)` and `pullChanges(since)`. `push` throws `RejectedChangeException` when the server refuses a change for good (a 4xx other than 401/408/429); anything else means "retry".
+- **`ListRepository`** — what ViewModels use. Changes go to the local store, then `requestSync()`. One background loop runs a **sync** per request: *push* the outbox oldest-first (removing each entry once accepted), then *pull* rows with `updated_at` after the stored cursor and apply them. A failed sync retries with backoff (2s doubling to 5 min), and a new request cuts the wait short.
 
-Guests and signed-in users share this path. Rows are owned by `lists.user_id`: the account id, or `GUEST_OWNER_ID` (`"guest"`). Guests never hit the network, and their lists (and the guest-mode flag, in the `settings` table) survive restarts. Leaving guest mode keeps the guest's lists on the device.
+Sync rules worth knowing:
 
-`DashboardViewModel` and `PersonalListsViewModel` observe the current owner's lists and call `refreshLists` on entry. `CheckListViewModel` mirrors `observeList` into its state, applies edits to on-screen rows immediately (ahead of the store echoing them), and holds store updates back while a drag is in progress.
+- **Deletes are soft on the server** (`update … set deleted_at`), hard on the device. A pulled row with `deleted_at` removes the local row and its children.
+- **Conflicts are last-write-wins per row**, with updates sending only the changed columns. A pulled row never overwrites a local row that still has an outbox entry.
+- **The cursor is per account** (`settings` key `sync_cursor:<userId>`), not per list as the PRD first proposed; row-level security scopes the pull. Each pull starts 10s behind the cursor to cover writes that were in flight. With no cursor the pull is *complete*: local rows the server doesn't have (and that aren't pending) are removed.
+- **A refused change is dropped and the cursor cleared**, so the next pull is complete and puts the device back to what the server has. That is the rollback for a failed write (including position writes).
+- **Pull order is items → sections → lists** (children first) and apply order is the reverse; a child whose parent isn't on the device is skipped as belonging to something deleted.
+- Sync is requested after every change, on Dashboard / Personal Lists / list entry, on sign-in, and when the app comes to the foreground (`LifecycleEventEffect(ON_START)` in `App.kt`).
 
-**Not done yet (next slices):** there is no outbox — a change that fails to reach Supabase is only logged and the next successful refresh overwrites it; no `updated_at`/`deleted_at` delta pull (the local columns exist but are unused); guest lists are not moved into the account on sign-in.
+Guests and signed-in users share this path. Rows are owned by `lists.user_id`: the account id, or `GUEST_OWNER_ID` (`"guest"`). Guest changes are never queued or sent, and their lists (and the guest-mode flag, in the `settings` table) survive restarts. Leaving guest mode keeps the guest's lists on the device.
+
+**Guest → account.** On every sign-in, `ListRepository.onSignedIn` calls `LocalListRepository.adoptGuestLists(userId)`: all guest-owned lists on the device are re-owned to the account in place (same ids, order and checked state) and queued as `upsert`s, lists → sections → items, in one transaction. The upload is then ordinary outbox traffic, so it survives being offline, and the queued rows are protected from the account's first (complete) pull. It is a no-op when there are no guest lists, so it is safe on every sign-in. It adopts *any* guest lists left on the device, not only ones from the session that just ended. Same-named lists are not merged.
+
+`AppViewModel` tells `ListRepository` who is signed in: `onSignedIn(userId)` starts syncing (removes another account's leftovers and adopts guest lists), `onSignedOut()` stops and wipes account lists **and any unsent changes**.
+
+`CheckListViewModel` mirrors `observeList` into its state, applies edits to on-screen rows immediately (ahead of the store echoing them), and holds store updates back while a drag is in progress.
+
+**Local schema changes need a migration**: add `N.sqm` next to the `.sq` files (see `1.sqm`, which added `outbox`); the `.sq` files always describe the latest schema.
+
+**Not done yet:** Realtime is not wired (Phase 4). There is no UI for "changes waiting to sync". The soft-delete purge is manual SQL (see `003_sync_columns.sql`).
 
 **iOS:** the framework is static, so the app target links SQLite itself (`OTHER_LDFLAGS = -lsqlite3` in the Xcode project).
 
@@ -142,7 +157,7 @@ Two different patterns by design:
 
 ### Drag-and-drop ordering (Phase 2)
 
-- **Storage.** `sections.position` and `items.position` are `double precision`. Rows are read `order by position, id`. A moved row takes the midpoint of its new neighbours (`Positioning.between`), so a drop is normally a single-row `PATCH`; when neighbours are closer than `Positioning.MIN_GAP` (or tied) the whole container is renumbered 1, 2, 3… New rows append at `max + 1`. The pure logic is in `checklist/domain/Positioning.kt` (`withItemMoved`, `withSectionMoved`). Schema changes are kept as SQL in `project_docs/migrations/` and applied by hand in the Supabase SQL editor (`001_positions.sql`, `002_uuid_ids.sql`).
+- **Storage.** `sections.position` and `items.position` are `double precision`. Rows are read `order by position, id`. A moved row takes the midpoint of its new neighbours (`Positioning.between`), so a drop is normally a single-row `PATCH`; when neighbours are closer than `Positioning.MIN_GAP` (or tied) the whole container is renumbered 1, 2, 3… New rows append at `max + 1`. The pure logic is in `checklist/domain/Positioning.kt` (`withItemMoved`, `withSectionMoved`). Schema changes are kept as SQL in `project_docs/migrations/` and applied by hand in the Supabase SQL editor (`001_positions.sql`, `002_uuid_ids.sql`, `003_sync_columns.sql`).
 - **Flat list.** `CheckListScreen` is one `LazyColumn` over `ChecklistRow`s (`Header` / `Item` / `AddItem`, built by `buildChecklistRows` in `components/ChecklistRows.kt`), reordered with `sh.calvin.reorderable`. Flattening is what lets an item be dragged straight into another section: `resolveItemDrop` puts it in the section whose header is nearest above it. Only headers and items are wrapped in `ReorderableItem`, so only they are move targets.
 - **Gesture.** Drags start from a `DragHandle` at the left of each item row and section header (`draggableHandle`), never from the row itself — that keeps reordering out of the tap-to-rename / swipe-to-delete gesture space. Every row has its id from creation, so any row can be dragged.
 - **Section drag collapses everything.** While a header is in the air, `buildChecklistRows(collapseAll = true)` shows headers only; the user's own collapsed set comes back on drop. The collapse is gated on `reorderableState.isAnyItemDragging`, not on `onDragStarted`: the library records the row's starting offset when it picks it up, and collapsing earlier moves the row out from under the finger.
@@ -152,4 +167,4 @@ Two different patterns by design:
 
 ### Current phase
 
-Phases 0 and 1 are complete. Phase 2 (drag-and-drop ordering) is implemented. Phase 3 (offline-first) is in progress: slice 1 (local store as the UI's source of truth, UUID ids, persistent guest data) is implemented; the outbox + delta sync and the guest → account migration are next. See `project_docs/PRD.md` for the full roadmap and rationale.
+Phases 0 and 1 are complete. Phase 2 (drag-and-drop ordering) is implemented. Phase 3 (offline-first) is implemented: local store as the UI's source of truth with UUID ids and persistent guest data (slice 1), outbox with retry, soft deletes and delta pull (slice 2), and guest → account migration on sign-in (slice 3). Phase 4 (friends & shared lists) is next. See `project_docs/PRD.md` for the full roadmap and rationale.
