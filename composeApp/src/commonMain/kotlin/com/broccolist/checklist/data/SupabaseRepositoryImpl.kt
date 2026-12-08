@@ -5,6 +5,7 @@ import io.github.jan.supabase.exceptions.RestException
 import io.github.jan.supabase.exceptions.UnauthorizedRestException
 import io.github.jan.supabase.postgrest.from
 import io.github.jan.supabase.postgrest.query.Order
+import kotlinx.datetime.Instant
 
 class SupabaseRepositoryImpl(
     private val client: SupabaseClient
@@ -40,26 +41,51 @@ class SupabaseRepositoryImpl(
     override suspend fun pullChanges(since: String?): RemoteChanges {
         // Children before parents: a row created while these three requests
         // are running then can't arrive without the parent it belongs to.
-        val items = fetchChanged<ItemEntity>(SyncTable.ITEMS, since)
-        val sections = fetchChanged<SectionEntity>(SyncTable.SECTIONS, since)
-        val lists = fetchChanged<CheckListEntity>(SyncTable.LISTS, since)
+        val items = fetchChanged<ItemEntity>(SyncTable.ITEMS, since) { pageKey(it.updatedAt, it.id) }
+        val sections = fetchChanged<SectionEntity>(SyncTable.SECTIONS, since) { pageKey(it.updatedAt, it.id) }
+        val lists = fetchChanged<CheckListEntity>(SyncTable.LISTS, since) { pageKey(it.updatedAt, it.id) }
         return RemoteChanges(lists = lists, sections = sections, items = items)
     }
 
     /** Row-level security limits this to the signed-in user's rows. */
-    private suspend inline fun <reified T : Any> fetchChanged(table: SyncTable, since: String?): List<T> {
-        val rows = mutableListOf<T>()
-        // PostgREST caps a response (1000 rows by default), so page through.
-        while (true) {
-            val page = client.from(table.tableName).select {
-                if (since != null) filter { gt("updated_at", since) }
+    private suspend inline fun <reified T : Any> fetchChanged(
+        table: SyncTable,
+        since: String?,
+        crossinline keyOf: (T) -> PageKey?,
+    ): List<T> =
+        // PostgREST caps a response (1000 rows by default), so page through,
+        // each page starting after the last row received. See [fetchAllPages]
+        // for why this isn't an offset.
+        fetchAllPages(PAGE_SIZE, { keyOf(it) }) { after ->
+            client.from(table.tableName).select {
+                filter {
+                    when {
+                        // (updated_at, id) > (after.updatedAt, after.id)
+                        after != null -> or {
+                            gt("updated_at", after.updatedAt)
+                            and {
+                                eq("updated_at", after.updatedAt)
+                                gt("id", after.id)
+                            }
+                        }
+                        since != null -> gt("updated_at", since)
+                    }
+                }
                 order("updated_at", Order.ASCENDING)
                 order("id", Order.ASCENDING)
-                range(rows.size.toLong(), rows.size.toLong() + PAGE_SIZE - 1)
+                limit(PAGE_SIZE.toLong())
             }.decodeList<T>()
-            rows += page
-            if (page.size < PAGE_SIZE) return rows
         }
+
+    /**
+     * The key of a pulled row, with its timestamp rewritten in UTC
+     * (`…Z`). PostgREST sends `+00:00`, and a `+` inside a filter value is
+     * easy to mangle on the way back; the instant is the same either way.
+     */
+    private fun pageKey(updatedAt: String?, id: String): PageKey? {
+        updatedAt ?: return null
+        val utc = runCatching { Instant.parse(updatedAt).toString() }.getOrDefault(updatedAt)
+        return PageKey(utc, id)
     }
 
     private companion object {
